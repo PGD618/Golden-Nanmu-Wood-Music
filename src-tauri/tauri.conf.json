@@ -1,6 +1,6 @@
 {
   "productName": "金丝楠音乐",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "identifier": "com.jinsinan.music",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -12,10 +12,13 @@
     "windows": [
       {
         "title": "金丝楠音乐",
-        "width": 1100,
-        "height": 800,
+        "width": 1240,
+        "height": 820,
+        "minWidth": 960,
+        "minHeight": 640,
+        "center": true,
         "resizable": true,
-        "transparent": true
+        "transparent": false
       }
     ],
     "security": {
@@ -29,10 +32,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": [
-      "nsis",
-      "msi"
-    ],
+    "targets": "all",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
