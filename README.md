@@ -53,4 +53,18 @@ pnpm build
 
 # 打包当前平台桌面安装包
 pnpm tauri build
+
+# Linux 本机打包（Ubuntu 24.04+ 推荐加 NO_STRIP=true）
+NO_STRIP=true pnpm tauri build --bundles deb,appimage
 ```
+
+### 5. Windows / Linux / macOS 三端自动打包（GitHub Actions）
+
+仓库已配置 [.github/workflows/release.yml](.github/workflows/release.yml)，支持四目标原生构建：
+- **Windows (x64)**：NSIS `.exe`（简体中文安装向导）与 WiX `.msi`
+- **Linux (x64)**：`.deb` / `.rpm` / `.AppImage`（基于 `ubuntu-22.04` 构建以兼容更广的 glibc）
+- **macOS**：Apple Silicon (`aarch64`) 与 Intel (`x86_64`) `.dmg`
+
+触发方式：
+1. 推送版本标签（例如 `git tag v0.2.0 && git push origin v0.2.0`），自动构建并生成 **Draft Release** 草稿与各平台构建产物；
+2. 或在 GitHub 仓库 **Actions → Release Build (Windows / Linux / macOS) → Run workflow** 手动触发。

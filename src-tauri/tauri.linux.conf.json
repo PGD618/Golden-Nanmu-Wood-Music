@@ -1,0 +1,13 @@
+{
+  "productName": "golden-nanmu-wood-music",
+  "bundle": {
+    "linux": {
+      "deb": {
+        "desktopTemplate": "./linux/golden-nanmu-wood-music.desktop"
+      },
+      "rpm": {
+        "desktopTemplate": "./linux/golden-nanmu-wood-music.desktop"
+      }
+    }
+  }
+}

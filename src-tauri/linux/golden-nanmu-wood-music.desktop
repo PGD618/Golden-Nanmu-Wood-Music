@@ -1,0 +1,10 @@
+[Desktop Entry]
+Categories=AudioVideo;Audio;Music;
+Comment=金丝楠音乐 - 本地无损音乐播放器
+Exec=golden-nanmu-wood-music %U
+StartupWMClass=golden-nanmu-wood-music
+Icon=golden-nanmu-wood-music
+Name=金丝楠音乐
+Name[en]=Golden Nanmu Music
+Terminal=false
+Type=Application
