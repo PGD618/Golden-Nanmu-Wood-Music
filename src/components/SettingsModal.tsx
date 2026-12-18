@@ -350,7 +350,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {/* 版本与退出 */}
           <section className="pt-4 border-t border-[#d49b38]/10 flex items-center justify-between">
             <div className="text-[11px] font-mono text-[#756757]">
-              GOLDEN NANMU MUSIC v0.2.0
+              GOLDEN NANMU MUSIC v0.2.1
             </div>
             {isTauriRuntime() && (
               <button

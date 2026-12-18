@@ -1,7 +1,9 @@
 mod lyrics;
+mod media_server;
 mod models;
 mod scanner;
 
+use media_server::{MediaServer, MediaServerInfo};
 use models::{CacheStats, ScanResult, Track};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -24,6 +26,31 @@ fn cover_cache_dir(app_handle: &AppHandle) -> Result<PathBuf, String> {
 }
 
 #[tauri::command]
+fn get_media_server_info(media: State<'_, MediaServer>) -> MediaServerInfo {
+    media.info()
+}
+
+#[tauri::command]
+fn register_media_paths(
+    app_handle: AppHandle,
+    media: State<'_, MediaServer>,
+    dir_paths: Vec<String>,
+    file_paths: Option<Vec<String>>,
+) {
+    media.allow_dirs(&dir_paths);
+    let asset_scope = app_handle.asset_protocol_scope();
+    for dir in &dir_paths {
+        let _ = asset_scope.allow_directory(dir, true);
+    }
+    if let Some(files) = file_paths {
+        media.allow_files(&files);
+        for file in &files {
+            let _ = asset_scope.allow_file(file);
+        }
+    }
+}
+
+#[tauri::command]
 fn set_close_to_tray(state: State<'_, AppConfig>, enabled: bool) {
     let mut config = state
         .close_to_tray
@@ -40,18 +67,42 @@ fn exit_app(app_handle: AppHandle) {
 #[tauri::command]
 async fn scan_music_directories(
     app_handle: AppHandle,
+    media: State<'_, MediaServer>,
     dir_paths: Vec<String>,
 ) -> Result<ScanResult, String> {
     let cache_dir = cover_cache_dir(&app_handle)?;
-    tauri::async_runtime::spawn_blocking(move || scanner::scan_directories(&dir_paths, &cache_dir))
-        .await
-        .map_err(|e| format!("扫描任务异常中断: {}", e))?
+    let dirs_for_scan = dir_paths.clone();
+    let cache_for_scan = cache_dir.clone();
+
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        scanner::scan_directories(&dirs_for_scan, &cache_for_scan)
+    })
+    .await
+    .map_err(|e| format!("扫描任务异常中断: {}", e))??;
+
+    // Grant runtime access in both our HTTP streaming server and Tauri asset scope
+    media.allow_dirs([&cache_dir]);
+    media.allow_dirs(&result.scanned_dirs);
+    media.allow_files(result.tracks.iter().map(|t| t.path.as_str()));
+    media.allow_files(result.tracks.iter().filter_map(|t| t.cover_path.as_deref()));
+
+    let asset_scope = app_handle.asset_protocol_scope();
+    let _ = asset_scope.allow_directory(&cache_dir, true);
+    for dir in &result.scanned_dirs {
+        let _ = asset_scope.allow_directory(dir, true);
+    }
+
+    Ok(result)
 }
 
 /// Kept for backward compatibility with single-directory callers.
 #[tauri::command]
-async fn get_music_files(app_handle: AppHandle, dir_path: String) -> Result<Vec<Track>, String> {
-    let result = scan_music_directories(app_handle, vec![dir_path]).await?;
+async fn get_music_files(
+    app_handle: AppHandle,
+    media: State<'_, MediaServer>,
+    dir_path: String,
+) -> Result<Vec<Track>, String> {
+    let result = scan_music_directories(app_handle, media, vec![dir_path]).await?;
     Ok(result.tracks)
 }
 
@@ -105,6 +156,17 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_store::Builder::default().build())
         .setup(|app| {
+            // Initialize cover cache dir and local HTTP/1.1 streaming server
+            let cache_dir = cover_cache_dir(app.handle())?;
+            let _ = std::fs::create_dir_all(&cache_dir);
+            let _ = app
+                .handle()
+                .asset_protocol_scope()
+                .allow_directory(&cache_dir, true);
+
+            let media_server = MediaServer::start(&cache_dir)?;
+            app.manage(media_server);
+
             let show_i = MenuItem::with_id(app, "show", "显示主界面", true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "quit", "彻底退出", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_i, &quit_i])?;
@@ -154,6 +216,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            get_media_server_info,
+            register_media_paths,
             scan_music_directories,
             get_music_files,
             get_track_lyrics,

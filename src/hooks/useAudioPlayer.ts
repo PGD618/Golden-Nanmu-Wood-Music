@@ -220,6 +220,7 @@ export function useAudioPlayer({ libraryTracks, hydrated, notify }: UseAudioPlay
       }
 
       audio.src = src;
+      audio.load();
       audio.volume = muted ? 0 : volume;
       audio
         .play()

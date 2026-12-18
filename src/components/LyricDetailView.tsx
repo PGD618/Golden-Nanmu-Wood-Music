@@ -16,6 +16,7 @@ import { resolveAssetUrl } from '../services/tauriBridge';
 import type { PlayMode, Track } from '../types/music';
 import { formatTime } from '../utils/format';
 import type { ParsedLyrics } from '../utils/lrc';
+import { CoverImage } from './CoverImage';
 
 interface LyricDetailViewProps {
   isOpen: boolean;
@@ -152,17 +153,13 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
                   isPlaying ? 'scale-100' : 'scale-[0.94] opacity-80'
                 }`}
               >
-                {coverUrl ? (
-                  <img
-                    src={coverUrl}
-                    alt={currentTrack?.name || ''}
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <div className="w-full h-full bg-gradient-to-br from-[#201710] via-[#130e0a] to-[#13291b] flex items-center justify-center">
-                    <img src={logo} alt="" className="w-32 h-32 object-contain opacity-30" />
-                  </div>
-                )}
+                <CoverImage
+                  coverPath={currentTrack?.coverPath}
+                  alt={currentTrack?.name || ''}
+                  lazy={false}
+                  fallbackClassName="w-full h-full bg-gradient-to-br from-[#201710] via-[#130e0a] to-[#13291b] flex items-center justify-center"
+                  logoClassName="w-32 h-32 object-contain opacity-30"
+                />
               </div>
             </div>
 

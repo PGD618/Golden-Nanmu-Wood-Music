@@ -1,7 +1,8 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowUpDown,
+  Check,
   ChevronDown,
   Disc3,
   FolderOpen,
@@ -17,9 +18,10 @@ import {
   X,
 } from 'lucide-react';
 import logo from '../assets/logo.png';
-import { isTauriRuntime, resolveAssetUrl } from '../services/tauriBridge';
+import { isTauriRuntime } from '../services/tauriBridge';
 import type { LayoutMode, NavView, SortKey, Track } from '../types/music';
 import { formatTime } from '../utils/format';
+import { CoverImage } from './CoverImage';
 
 interface LibraryViewProps {
   tracks: Track[];
@@ -85,6 +87,29 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onRescan,
   onLoadPreviewDemo,
 }) => {
+  const [isSortMenuOpen, setIsSortMenuOpen] = useState(false);
+  const sortMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!isSortMenuOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (sortMenuRef.current && !sortMenuRef.current.contains(e.target as Node)) {
+        setIsSortMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsSortMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isSortMenuOpen]);
+
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
   // Filtered tracks for current nav view + drilldown + search + sort
@@ -266,26 +291,58 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           {/* 排序与视图切换（非分组总览时显示） */}
           {!isGroupOverview && (
             <>
-              <div className="relative flex items-center">
-                <ArrowUpDown
-                  size={13}
-                  className="absolute left-3 text-[#b89756] pointer-events-none"
-                />
-                <select
-                  value={sortKey}
-                  onChange={(e) => onSortChange(e.target.value as SortKey)}
-                  className="pl-8 pr-8 py-2 rounded-full text-xs bg-[#17110c]/90 border border-[#d49b38]/18 text-[#d8cab8] hover:border-[#d49b38]/40 focus:outline-none focus:border-[#d49b38]/55 cursor-pointer appearance-none"
+              <div ref={sortMenuRef} className="relative">
+                <button
+                  type="button"
+                  aria-haspopup="listbox"
+                  aria-expanded={isSortMenuOpen}
+                  onClick={() => setIsSortMenuOpen((prev) => !prev)}
+                  className={`flex items-center gap-2 pl-3.5 pr-3 py-2 rounded-full text-xs bg-[#17110c]/90 border transition-all cursor-pointer ${
+                    isSortMenuOpen
+                      ? 'border-[#d49b38]/60 text-[#fae4a5] ring-2 ring-[#d49b38]/15'
+                      : 'border-[#d49b38]/18 text-[#d8cab8] hover:border-[#d49b38]/40 hover:text-[#fae4a5]'
+                  }`}
                 >
-                  {(Object.keys(SORT_LABELS) as SortKey[]).map((key) => (
-                    <option key={key} value={key} className="bg-[#18120c] text-[#f5efe6]">
-                      {SORT_LABELS[key]}
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown
-                  size={13}
-                  className="absolute right-2.5 text-[#8c7b66] pointer-events-none"
-                />
+                  <ArrowUpDown size={13} className="text-[#d49b38]" />
+                  <span>{SORT_LABELS[sortKey]}</span>
+                  <ChevronDown
+                    size={13}
+                    className={`text-[#8c7b66] transition-transform duration-200 ${
+                      isSortMenuOpen ? 'rotate-180 text-[#f4d382]' : ''
+                    }`}
+                  />
+                </button>
+
+                {isSortMenuOpen && (
+                  <div
+                    role="listbox"
+                    className="absolute right-0 mt-2 w-40 p-1.5 rounded-2xl nanmu-panel backdrop-blur-2xl z-50 border border-[#d49b38]/28 shadow-[0_18px_42px_rgba(0,0,0,0.75)]"
+                  >
+                    {(Object.keys(SORT_LABELS) as SortKey[]).map((key) => {
+                      const selected = sortKey === key;
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          role="option"
+                          aria-selected={selected}
+                          onClick={() => {
+                            onSortChange(key);
+                            setIsSortMenuOpen(false);
+                          }}
+                          className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs transition-all cursor-pointer ${
+                            selected
+                              ? 'bg-[#d49b38]/20 text-[#fae4a5] font-semibold'
+                              : 'text-[#cbbca9] hover:bg-[#d49b38]/10 hover:text-[#f5efe6]'
+                          }`}
+                        >
+                          <span>{SORT_LABELS[key]}</span>
+                          {selected && <Check size={13} className="text-[#f4d382]" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               <div className="flex items-center p-1 rounded-full bg-[#17110c]/90 border border-[#d49b38]/16">
@@ -384,9 +441,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             </div>
           ) : (
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-5 pb-6">
-              {groups.map((group) => {
-                const coverUrl = resolveAssetUrl(group.coverPath);
-                return (
+              {groups.map((group) => (
                   <div
                     key={group.name}
                     onClick={() => onSelectGroup(group.name)}
@@ -397,19 +452,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         activeView === 'artists' ? 'rounded-full' : 'rounded-xl'
                       }`}
                     >
-                      {coverUrl ? (
-                        <img
-                          src={coverUrl}
-                          alt={group.name}
-                          loading="lazy"
-                          decoding="async"
-                          className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
-                        />
-                      ) : (
-                        <div className="w-full h-full flex items-center justify-center text-[#d49b38]/35 bg-gradient-to-br from-[#1f170f] to-[#0f0b08]">
-                          {activeView === 'artists' ? <Mic2 size={36} /> : <Disc3 size={36} />}
-                        </div>
-                      )}
+                      <CoverImage
+                        coverPath={group.coverPath}
+                        alt={group.name}
+                        className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+                        fallbackClassName="w-full h-full flex items-center justify-center text-[#d49b38]/35 bg-gradient-to-br from-[#1f170f] to-[#0f0b08]"
+                        fallbackIcon={activeView === 'artists' ? <Mic2 size={36} /> : <Disc3 size={36} />}
+                      />
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
@@ -428,8 +477,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     </h3>
                     <p className="text-xs text-[#8f7e69] truncate mt-0.5">{group.subtitle}</p>
                   </div>
-                );
-              })}
+                ))}
             </div>
           )
         ) : displayedTracks.length === 0 ? (
@@ -445,7 +493,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             {displayedTracks.map((track) => {
               const active = track.id === currentTrackId;
               const fav = favoriteSet.has(track.id);
-              const coverUrl = resolveAssetUrl(track.coverPath);
               const isLossless = track.format === 'FLAC' || track.format === 'WAV';
 
               return (
@@ -459,19 +506,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   }`}
                 >
                   <div className="relative aspect-square rounded-xl overflow-hidden mb-3 bg-[#100c09] ring-1 ring-white/5">
-                    {coverUrl ? (
-                      <img
-                        src={coverUrl}
-                        alt={track.name}
-                        loading="lazy"
-                        decoding="async"
-                        className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
-                      />
-                    ) : (
-                      <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#1f1811] via-[#130f0b] to-[#112418]">
-                        <img src={logo} alt="" className="w-12 h-12 opacity-25 object-contain" />
-                      </div>
-                    )}
+                    <CoverImage
+                      coverPath={track.coverPath}
+                      alt={track.name}
+                      className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+                    />
 
                     {/* 左上无损格式徽标 */}
                     {isLossless && (
@@ -563,7 +602,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               {displayedTracks.map((track, idx) => {
                 const active = track.id === currentTrackId;
                 const fav = favoriteSet.has(track.id);
-                const coverUrl = resolveAssetUrl(track.coverPath);
 
                 return (
                   <div
@@ -596,19 +634,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
                     <div className="flex items-center gap-3 min-w-0">
                       <div className="w-10 h-10 rounded-lg overflow-hidden shrink-0 bg-[#1a140e] ring-1 ring-[#d49b38]/15">
-                        {coverUrl ? (
-                          <img
-                            src={coverUrl}
-                            alt={track.name}
-                            loading="lazy"
-                            decoding="async"
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          <div className="w-full h-full flex items-center justify-center opacity-35">
-                            <img src={logo} alt="" className="w-6 h-6 object-contain" />
-                          </div>
-                        )}
+                        <CoverImage
+                          coverPath={track.coverPath}
+                          alt={track.name}
+                          fallbackClassName="w-full h-full flex items-center justify-center opacity-35"
+                          logoClassName="w-6 h-6 object-contain"
+                        />
                       </div>
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">

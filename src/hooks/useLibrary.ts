@@ -3,8 +3,10 @@ import { createDemoTracks } from '../services/demoData';
 import {
   clearCoverCache,
   getCoverCacheStats,
+  initMediaServer,
   isTauriRuntime,
   pickMusicDirectory,
+  registerMediaPaths,
   scanMusicDirectories,
   storeGet,
   storeSet,
@@ -80,6 +82,9 @@ export function useLibrary({ notify }: UseLibraryOptions) {
   useEffect(() => {
     let active = true;
     const init = async () => {
+      // Ensure local HTTP media server info is ready BEFORE first render of covers/tracks
+      await initMediaServer();
+
       const [savedDirs, savedTracks, savedFavs] = await Promise.all([
         storeGet<string[]>(KEY_LIBRARY_DIRS),
         storeGet<Track[]>(KEY_TRACKS_CACHE),
@@ -90,6 +95,16 @@ export function useLibrary({ notify }: UseLibraryOptions) {
       const dirs = Array.isArray(savedDirs) ? savedDirs : [];
       const cachedTracks = Array.isArray(savedTracks) ? savedTracks : [];
       const favs = Array.isArray(savedFavs) ? savedFavs : [];
+
+      if (isTauriRuntime() && (dirs.length > 0 || cachedTracks.length > 0)) {
+        const cachedFiles: string[] = [];
+        for (const t of cachedTracks) {
+          if (t.path) cachedFiles.push(t.path);
+          if (t.coverPath) cachedFiles.push(t.coverPath);
+        }
+        await registerMediaPaths(dirs, cachedFiles);
+      }
+      if (!active) return;
 
       setLibraryDirs(dirs);
       setTracks(cachedTracks);

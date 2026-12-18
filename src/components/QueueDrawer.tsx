@@ -1,9 +1,8 @@
 import React from 'react';
 import { ListMusic, RotateCcw, Trash2, X } from 'lucide-react';
-import logo from '../assets/logo.png';
-import { resolveAssetUrl } from '../services/tauriBridge';
 import type { Track } from '../types/music';
 import { formatTime } from '../utils/format';
+import { CoverImage } from './CoverImage';
 
 interface QueueDrawerProps {
   isOpen: boolean;
@@ -73,7 +72,6 @@ export const QueueDrawer: React.FC<QueueDrawerProps> = ({
           ) : (
             queue.map((track) => {
               const active = track.id === currentTrackId;
-              const coverUrl = resolveAssetUrl(track.coverPath);
               return (
                 <div
                   key={track.id}
@@ -85,19 +83,12 @@ export const QueueDrawer: React.FC<QueueDrawerProps> = ({
                   }`}
                 >
                   <div className="relative w-10 h-10 rounded-lg overflow-hidden shrink-0 bg-[#1a140e] ring-1 ring-[#d49b38]/15">
-                    {coverUrl ? (
-                      <img
-                        src={coverUrl}
-                        alt={track.name}
-                        loading="lazy"
-                        decoding="async"
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <div className="w-full h-full flex items-center justify-center opacity-35">
-                        <img src={logo} alt="" className="w-6 h-6 object-contain" />
-                      </div>
-                    )}
+                    <CoverImage
+                      coverPath={track.coverPath}
+                      alt={track.name}
+                      fallbackClassName="w-full h-full flex items-center justify-center opacity-35"
+                      logoClassName="w-6 h-6 object-contain"
+                    />
                     {active && isPlaying && (
                       <div className="absolute inset-0 bg-black/50 flex items-end justify-center gap-0.5 pb-2">
                         <span className="w-0.5 h-3.5 bg-[#f4d382] rounded-full eq-bar" />

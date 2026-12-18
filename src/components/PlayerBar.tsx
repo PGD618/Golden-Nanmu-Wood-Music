@@ -14,10 +14,9 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import logo from '../assets/logo.png';
-import { resolveAssetUrl } from '../services/tauriBridge';
 import type { PlayMode, Track } from '../types/music';
 import { formatTime } from '../utils/format';
+import { CoverImage } from './CoverImage';
 
 interface PlayerBarProps {
   currentTrack: Track | null;
@@ -74,7 +73,6 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
   onOpenDetail,
   onOpenQueue,
 }) => {
-  const coverUrl = resolveAssetUrl(currentTrack?.coverPath);
   const effectiveVolume = muted ? 0 : volume;
   const VolumeIcon =
     effectiveVolume === 0 ? VolumeX : effectiveVolume < 0.5 ? Volume1 : Volume2;
@@ -89,17 +87,14 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
             title="展开全屏歌词"
             className="group relative w-14 h-14 rounded-2xl overflow-hidden shrink-0 ring-1 ring-[#d49b38]/30 bg-[#1a140e] cursor-pointer shadow-lg"
           >
-            {coverUrl ? (
-              <img
-                src={coverUrl}
-                alt={currentTrack?.name || '金丝楠音乐'}
-                className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
-              />
-            ) : (
-              <div className="w-full h-full flex items-center justify-center bg-[#15291b]/70">
-                <img src={logo} alt="" className="w-9 h-9 object-contain opacity-65" />
-              </div>
-            )}
+            <CoverImage
+              coverPath={currentTrack?.coverPath}
+              alt={currentTrack?.name || '金丝楠音乐'}
+              lazy={false}
+              className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+              fallbackClassName="w-full h-full flex items-center justify-center bg-[#15291b]/70"
+              logoClassName="w-9 h-9 object-contain opacity-65"
+            />
             <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
               <ChevronUp size={20} className="text-[#f4d382]" />
             </div>

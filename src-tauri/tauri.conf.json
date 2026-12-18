@@ -1,6 +1,6 @@
 {
   "productName": "金丝楠音乐",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "identifier": "com.jinsinan.music",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -24,9 +24,14 @@
     "security": {
       "assetProtocol": {
         "enable": true,
-        "scope": [
-          "**"
-        ]
+        "scope": {
+          "allow": [
+            "**",
+            "$APPCACHE/**",
+            "$APPDATA/**"
+          ],
+          "requireLiteralLeadingDot": false
+        }
       }
     }
   },

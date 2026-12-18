@@ -8,8 +8,46 @@ import type { CacheStats, ScanResult } from '../types/music';
 const STORAGE_PREFIX = 'nanmu_music_';
 let lazyStoreInstance: LazyStore | null = null;
 
+export interface MediaServerInfo {
+  baseUrl: string;
+  token: string;
+}
+
+let mediaServerInfo: MediaServerInfo | null = null;
+let mediaServerInitPromise: Promise<MediaServerInfo | null> | null = null;
+
 export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+export async function initMediaServer(): Promise<MediaServerInfo | null> {
+  if (!isTauriRuntime()) return null;
+  if (mediaServerInfo) return mediaServerInfo;
+  if (!mediaServerInitPromise) {
+    mediaServerInitPromise = invoke<MediaServerInfo>('get_media_server_info')
+      .then((info) => {
+        mediaServerInfo = info;
+        return info;
+      })
+      .catch((err) => {
+        console.warn('获取本地媒体流服务信息失败，将回退至 asset 协议:', err);
+        mediaServerInitPromise = null;
+        return null;
+      });
+  }
+  return mediaServerInitPromise;
+}
+
+export async function registerMediaPaths(
+  dirPaths: string[],
+  filePaths?: string[],
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke('register_media_paths', { dirPaths, filePaths });
+  } catch (err) {
+    console.warn('注册媒体访问路径失败:', err);
+  }
 }
 
 function getStore(): LazyStore | null {
@@ -69,6 +107,11 @@ export function resolveAssetUrl(pathOrUrl?: string | null): string | undefined {
     return pathOrUrl;
   }
   if (!isTauriRuntime()) return pathOrUrl;
+  if (mediaServerInfo) {
+    return `${mediaServerInfo.baseUrl}/media?token=${encodeURIComponent(
+      mediaServerInfo.token,
+    )}&path=${encodeURIComponent(pathOrUrl)}`;
+  }
   return convertFileSrc(pathOrUrl);
 }
 
