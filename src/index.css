@@ -1,66 +1,210 @@
 @import "tailwindcss";
 
-/* --- 全局滚动条美化 --- */
+:root {
+  --nanmu-ebony: #0b0806;
+  --nanmu-lacquer: #140f0b;
+  --nanmu-surface: #1b150f;
+  --nanmu-gold-bright: #f4d382;
+  --nanmu-gold: #d49b38;
+  --nanmu-bronze: #8e5f1c;
+  --nanmu-jade: #163622;
+  --nanmu-ivory: #f5efe6;
+  --nanmu-sand: #b8a894;
+  --nanmu-bark: #756757;
+}
 
-/* 1. 滚动条整体部分 */
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: var(--nanmu-ebony);
+  color: var(--nanmu-ivory);
+  font-family: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-display {
+  font-family: "Noto Serif SC", "Source Han Serif CN", "Songti SC", "STSong", Georgia, serif;
+}
+
+/* --- 金丝楠木韵背景层次 --- */
+.nanmu-canvas {
+  background-color: var(--nanmu-ebony);
+  background-image:
+    radial-gradient(ellipse 68% 52% at 88% -8%, rgba(212, 155, 56, 0.12), transparent 62%),
+    radial-gradient(ellipse 52% 48% at 6% 102%, rgba(22, 62, 37, 0.22), transparent 60%),
+    radial-gradient(ellipse 40% 35% at 50% 45%, rgba(164, 108, 32, 0.05), transparent 70%),
+    repeating-linear-gradient(
+      118deg,
+      rgba(244, 211, 130, 0.015) 0px,
+      rgba(244, 211, 130, 0.015) 1px,
+      transparent 1px,
+      transparent 14px
+    );
+}
+
+.nanmu-panel {
+  background: linear-gradient(165deg, rgba(28, 21, 15, 0.9), rgba(16, 12, 9, 0.94));
+  border: 1px solid rgba(212, 155, 56, 0.14);
+  box-shadow:
+    inset 0 1px 0 rgba(244, 211, 130, 0.08),
+    0 20px 50px rgba(0, 0, 0, 0.55);
+}
+
+.nanmu-dock {
+  background: linear-gradient(180deg, rgba(24, 18, 13, 0.88), rgba(13, 10, 7, 0.94));
+  border: 1px solid rgba(212, 155, 56, 0.2);
+  box-shadow:
+    inset 0 1px 0 rgba(244, 211, 130, 0.14),
+    0 18px 46px rgba(0, 0, 0, 0.65);
+}
+
+.nanmu-gold-btn {
+  background: linear-gradient(135deg, #e7ba5a 0%, #c88929 52%, #a66c1c 100%);
+  color: #160f07;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 244, 214, 0.45),
+    0 8px 24px rgba(200, 137, 41, 0.28);
+}
+
+.nanmu-gold-btn:hover {
+  background: linear-gradient(135deg, #f3cd76 0%, #d89835 55%, #b87922 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 248, 226, 0.55),
+    0 10px 28px rgba(212, 155, 56, 0.38);
+}
+
+/* --- 滚动条 --- */
 ::-webkit-scrollbar {
   width: 6px;
-  /* 纵向滚动条宽度 */
   height: 6px;
-  /* 横向滚动条高度 */
 }
 
-/* 2. 滚动条轨道 (背景) */
 ::-webkit-scrollbar-track {
   background: transparent;
-  /* 轨道设为透明，不破坏整体感 */
 }
 
-/* 3. 滚动条滑块 (滑动的那个部分) */
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.1);
-  /* 半透明白色 */
-  border-radius: 10px;
-  /* 极简圆角 */
-  transition: all 0.3s ease;
+  background: rgba(212, 155, 56, 0.16);
+  border-radius: 999px;
 }
 
-/* 4. 鼠标悬停在滑块上时 */
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.25);
-  /* 悬停时稍微亮一点，增加交互感 */
+  background: rgba(244, 211, 130, 0.34);
 }
 
-/* 5. 当我们在容器上添加 .custom-scrollbar 类时，可以做更细致的控制 */
 .custom-scrollbar {
   scrollbar-gutter: stable;
-  /* 防止滚动条出现时内容抖动 */
 }
 
-/* 歌词区域的上下渐变消失效果 */
-.mask-linear-fade {
-  mask-image: linear-gradient(to bottom,
-      transparent 0%,
-      black 20%,
-      black 80%,
-      transparent 100%);
-  -webkit-mask-image: linear-gradient(to bottom,
-      transparent 0%,
-      black 20%,
-      black 80%,
-      transparent 100%);
+.custom-scrollbar-lyrics {
+  scrollbar-width: none;
 }
 
-/* 隐藏歌词区域滚动条，但保留滚动功能 */
 .custom-scrollbar-lyrics::-webkit-scrollbar {
   display: none;
 }
 
-/* --- 基础样式重置 --- */
-body {
-  margin: 0;
-  overflow: hidden;
-  /* 外部容器不滚动 */
-  user-select: none;
-  /* 播放器通常禁止文字选中，更有原生应用感 */
+/* --- 歌词上下渐变遮罩 --- */
+.mask-linear-fade {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    black 16%,
+    black 84%,
+    transparent 100%
+  );
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    black 16%,
+    black 84%,
+    transparent 100%
+  );
+}
+
+/* --- 金丝进度条 / 音量条滑块 --- */
+.nanmu-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  border-radius: 999px;
+  outline: none;
+  cursor: pointer;
+}
+
+.nanmu-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #fdf6e7;
+  border: 2.5px solid #d49b38;
+  box-shadow: 0 0 12px rgba(244, 211, 130, 0.55);
+  transition: transform 0.18s ease, box-shadow 0.18s ease;
+}
+
+.nanmu-slider:hover::-webkit-slider-thumb {
+  transform: scale(1.22);
+  box-shadow: 0 0 16px rgba(244, 211, 130, 0.8);
+}
+
+.nanmu-slider::-moz-range-thumb {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #fdf6e7;
+  border: 2.5px solid #d49b38;
+  box-shadow: 0 0 12px rgba(244, 211, 130, 0.55);
+  transition: transform 0.18s ease;
+}
+
+.nanmu-slider:hover::-moz-range-thumb {
+  transform: scale(1.22);
+}
+
+/* --- 播放均衡器动效 --- */
+@keyframes nanmu-eq {
+  0%, 100% {
+    transform: scaleY(0.28);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.eq-bar {
+  transform-origin: bottom;
+  animation: nanmu-eq 0.9s ease-in-out infinite;
+}
+
+.eq-bar-delay-1 {
+  animation-delay: 0.18s;
+  animation-duration: 0.78s;
+}
+
+.eq-bar-delay-2 {
+  animation-delay: 0.36s;
+  animation-duration: 0.96s;
+}
+
+/* --- 呼吸光晕 --- */
+@keyframes nanmu-glow {
+  0%, 100% {
+    opacity: 0.32;
+    transform: scale(0.98);
+  }
+  50% {
+    opacity: 0.54;
+    transform: scale(1.03);
+  }
+}
+
+.nanmu-aura-playing {
+  animation: nanmu-glow 4.5s ease-in-out infinite;
 }
