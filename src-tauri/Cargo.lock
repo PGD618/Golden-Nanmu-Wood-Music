@@ -1448,12 +1448,12 @@ dependencies = [
 
 [[package]]
 name = "golden-nanmu-wood-music"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
- "base64 0.22.1",
  "lofty",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",
@@ -1462,6 +1462,7 @@ dependencies = [
  "tauri-plugin-global-shortcut",
  "tauri-plugin-opener",
  "tauri-plugin-store",
+ "walkdir",
 ]
 
 [[package]]
