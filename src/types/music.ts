@@ -42,9 +42,18 @@ export interface ShortcutMap {
   volDown: string;
 }
 
+export interface ShortcutEnvInfo {
+  platform: string;
+  isWayland: boolean;
+  portalAvailable: boolean;
+  portalBound: boolean;
+  boundTriggers: Record<string, string>;
+}
+
 export interface AppSettings {
   closeToTray: boolean;
   autoStart: boolean;
+  showLyricTimestamps: boolean;
   shortcuts: ShortcutMap;
 }
 
@@ -73,5 +82,6 @@ export const DEFAULT_SHORTCUTS: ShortcutMap = {
 export const DEFAULT_SETTINGS: AppSettings = {
   closeToTray: true,
   autoStart: false,
+  showLyricTimestamps: false,
   shortcuts: { ...DEFAULT_SHORTCUTS },
 };

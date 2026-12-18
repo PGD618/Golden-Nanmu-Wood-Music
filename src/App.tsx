@@ -9,7 +9,8 @@ import { Toast } from './components/Toast';
 import { useAudioPlayer } from './hooks/useAudioPlayer';
 import { useLibrary } from './hooks/useLibrary';
 import { useSettings } from './hooks/useSettings';
-import type { LayoutMode, NavView, SortKey, ToastMessage } from './types/music';
+import type { LayoutMode, NavView, ShortcutAction, SortKey, ToastMessage } from './types/music';
+import { keyboardEventToShortcut } from './utils/shortcuts';
 
 const App: React.FC = () => {
   const [activeView, setActiveView] = useState<NavView>('all');
@@ -92,15 +93,31 @@ const App: React.FC = () => {
           target.tagName === 'SELECT' ||
           target.isContentEditable);
 
-      if (e.code === 'Space' && !isEditable) {
+      if (isEditable) return;
+
+      if (e.code === 'Space') {
         e.preventDefault();
         player.togglePlay();
+        return;
+      }
+
+      // Match configured shortcuts when window is focused (works immediately on all OSes
+      // including Wayland before Portal authorization, deduplicated with OS global shortcuts)
+      const recorded = keyboardEventToShortcut(e);
+      if (recorded?.accelerator) {
+        const matched = (
+          Object.entries(settingsMgr.settings.shortcuts) as Array<[ShortcutAction, string]>
+        ).find(([, accel]) => accel.toLowerCase() === recorded.accelerator!.toLowerCase());
+        if (matched) {
+          e.preventDefault();
+          settingsMgr.triggerAction(matched[0]);
+        }
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isDetailOpen, isQueueOpen, isRecordingShortcut, isSettingsOpen, player]);
+  }, [isDetailOpen, isQueueOpen, isRecordingShortcut, isSettingsOpen, player, settingsMgr]);
 
   const isCurrentFavorite = Boolean(
     player.currentTrack && library.favoriteSet.has(player.currentTrack.id),
@@ -197,6 +214,7 @@ const App: React.FC = () => {
       <LyricDetailView
         isOpen={isDetailOpen}
         onClose={() => setIsDetailOpen(false)}
+        audioRef={player.audioRef}
         currentTrack={player.currentTrack}
         isPlaying={player.isPlaying}
         playMode={player.playMode}
@@ -204,6 +222,7 @@ const App: React.FC = () => {
         duration={player.duration}
         progressPercent={player.progressPercent}
         isFavorite={isCurrentFavorite}
+        showLyricTimestamps={settingsMgr.settings.showLyricTimestamps}
         parsedLyrics={player.parsedLyrics}
         activeLyricIdx={player.activeLyricIdx}
         lyricsLoading={player.lyricsLoading}
@@ -248,14 +267,17 @@ const App: React.FC = () => {
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
         settings={settingsMgr.settings}
+        shortcutEnv={settingsMgr.shortcutEnv}
         shortcutErrors={settingsMgr.shortcutErrors}
         libraryDirs={library.libraryDirs}
         isScanning={library.isScanning}
         cacheStats={library.cacheStats}
         onToggleCloseToTray={() => void settingsMgr.toggleCloseToTray()}
         onToggleAutoStart={() => void settingsMgr.toggleAutoStart()}
+        onToggleShowLyricTimestamps={() => void settingsMgr.toggleShowLyricTimestamps()}
         onUpdateShortcut={settingsMgr.updateShortcut}
         onResetShortcuts={settingsMgr.resetShortcuts}
+        onOpenWaylandShortcutConfig={settingsMgr.openWaylandShortcutConfig}
         onImportDirectory={() => void library.importDirectory()}
         onRemoveDirectory={(dir) => void library.removeDirectory(dir)}
         onRescanLibrary={() => void library.rescanLibrary()}

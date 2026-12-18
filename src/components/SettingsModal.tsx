@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  ExternalLink,
   FolderOpen,
   HardDrive,
+  Keyboard,
   Power,
   RefreshCw,
   RotateCcw,
@@ -11,7 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { exitApplication, isTauriRuntime } from '../services/tauriBridge';
-import type { AppSettings, CacheStats, ShortcutAction } from '../types/music';
+import type { AppSettings, CacheStats, ShortcutAction, ShortcutEnvInfo } from '../types/music';
 import { folderDisplayName, formatBytes } from '../utils/format';
 import { keyboardEventToShortcut, SHORTCUT_LABELS } from '../utils/shortcuts';
 
@@ -19,14 +21,17 @@ interface SettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
   settings: AppSettings;
+  shortcutEnv: ShortcutEnvInfo;
   shortcutErrors: Partial<Record<ShortcutAction, string>>;
   libraryDirs: string[];
   isScanning: boolean;
   cacheStats: CacheStats;
   onToggleCloseToTray: () => void;
   onToggleAutoStart: () => void;
+  onToggleShowLyricTimestamps: () => void;
   onUpdateShortcut: (action: ShortcutAction, accelerator: string) => Promise<boolean>;
   onResetShortcuts: () => Promise<void>;
+  onOpenWaylandShortcutConfig: () => Promise<void>;
   onImportDirectory: () => void;
   onRemoveDirectory: (dirPath: string) => void;
   onRescanLibrary: () => void;
@@ -40,14 +45,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   isOpen,
   onClose,
   settings,
+  shortcutEnv,
   shortcutErrors,
   libraryDirs,
   isScanning,
   cacheStats,
   onToggleCloseToTray,
   onToggleAutoStart,
+  onToggleShowLyricTimestamps,
   onUpdateShortcut,
   onResetShortcuts,
+  onOpenWaylandShortcutConfig,
   onImportDirectory,
   onRemoveDirectory,
   onRescanLibrary,
@@ -189,6 +197,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   />
                 </button>
               </div>
+
+              <div className="flex items-center justify-between p-4 rounded-2xl bg-white/[0.03] border border-[#d49b38]/10">
+                <div>
+                  <p className="text-sm font-medium text-[#f5efe6]">全屏歌词显示左侧时间点</p>
+                  <p className="text-xs text-[#8c7b66] mt-0.5">
+                    默认关闭保持歌词界面纯净；开启后在歌词左侧展示对应时间戳
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.showLyricTimestamps}
+                  onClick={onToggleShowLyricTimestamps}
+                  className={`w-12 h-6 rounded-full relative transition-colors cursor-pointer shrink-0 ${
+                    settings.showLyricTimestamps ? 'bg-[#d49b38]' : 'bg-white/12'
+                  }`}
+                >
+                  <span
+                    className={`absolute top-1 w-4 h-4 rounded-full bg-[#fdf6e7] shadow transition-all ${
+                      settings.showLyricTimestamps ? 'left-7' : 'left-1'
+                    }`}
+                  />
+                </button>
+              </div>
             </div>
           </section>
 
@@ -264,6 +296,34 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </button>
             </div>
 
+            {shortcutEnv.isWayland && (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-2xl bg-[#d49b38]/10 border border-[#d49b38]/28">
+                <div className="flex items-start gap-2.5">
+                  <Keyboard size={16} className="text-[#f4d382] shrink-0 mt-0.5" />
+                  <div>
+                    <p className="text-xs font-semibold text-[#fae4a5]">
+                      {shortcutEnv.portalBound
+                        ? '已启用 Linux Wayland 系统级全局快捷键'
+                        : '检测到 Linux Wayland 桌面环境'}
+                    </p>
+                    <p className="text-[11px] text-[#cbbca9] mt-0.5 leading-relaxed">
+                      {shortcutEnv.portalBound
+                        ? '最小化到托盘或切换其他窗口时均可生效；如需修改系统热键，请点击右侧打开桌面快捷键设置。'
+                        : 'Wayland 下应用后台全局快捷键需通过桌面系统弹窗授权；窗口聚焦时下方快捷键已可直接生效。'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void onOpenWaylandShortcutConfig()}
+                  className="shrink-0 flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl nanmu-gold-btn text-xs font-bold cursor-pointer"
+                >
+                  <ExternalLink size={12} />
+                  {shortcutEnv.portalBound ? '系统快捷键设置' : '授权后台快捷键'}
+                </button>
+              </div>
+            )}
+
             {recordHint && (
               <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-amber-500/12 border border-amber-400/30 text-xs text-amber-200">
                 <AlertTriangle size={14} className="shrink-0 text-amber-400" />
@@ -308,7 +368,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       }`}
                     >
                       <span className="truncate">
-                        {isRec ? '请按下组合键 (Esc 取消)...' : settings.shortcuts[action]}
+                        {isRec
+                          ? '请按下组合键 (Esc 取消)...'
+                          : shortcutEnv.isWayland && shortcutEnv.boundTriggers[action]
+                            ? shortcutEnv.boundTriggers[action]
+                            : settings.shortcuts[action]}
                       </span>
                       <span className="text-[10px] font-sans text-[#8c7b66] ml-2 shrink-0">
                         {isRec ? '录制中' : '修改'}
@@ -350,7 +414,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {/* 版本与退出 */}
           <section className="pt-4 border-t border-[#d49b38]/10 flex items-center justify-between">
             <div className="text-[11px] font-mono text-[#756757]">
-              GOLDEN NANMU MUSIC v0.2.1
+              GOLDEN NANMU MUSIC v0.2.2
             </div>
             {isTauriRuntime() && (
               <button

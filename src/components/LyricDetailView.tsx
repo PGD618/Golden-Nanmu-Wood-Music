@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   Heart,
@@ -15,12 +15,80 @@ import logo from '../assets/logo.png';
 import { resolveAssetUrl } from '../services/tauriBridge';
 import type { PlayMode, Track } from '../types/music';
 import { formatTime } from '../utils/format';
-import type { ParsedLyrics } from '../utils/lrc';
+import { buildKaraokeSegments, type LyricLine, type ParsedLyrics } from '../utils/lrc';
 import { CoverImage } from './CoverImage';
+
+interface KaraokeLineProps {
+  line: LyricLine;
+  currentTime: number;
+  trackDuration: number;
+}
+
+const KaraokeLine: React.FC<KaraokeLineProps> = ({ line, currentTime, trackDuration }) => {
+  const segments = useMemo(
+    () => buildKaraokeSegments(line, trackDuration),
+    [line, trackDuration],
+  );
+
+  return (
+    <span className="inline whitespace-pre-wrap">
+      {segments.map((seg, idx) => {
+        const span = Math.max(0.05, seg.end - seg.start);
+        const ratio = Math.max(0, Math.min(1, (currentTime - seg.start) / span));
+
+        if (ratio >= 0.999) {
+          return (
+            <span
+              key={idx}
+              style={{
+                color: '#fae09e',
+                textShadow: '0 0 18px rgba(244, 198, 92, 0.38)',
+              }}
+            >
+              {seg.text}
+            </span>
+          );
+        }
+
+        if (ratio <= 0.001) {
+          return (
+            <span
+              key={idx}
+              style={{
+                color: 'rgba(240, 228, 212, 0.34)',
+              }}
+            >
+              {seg.text}
+            </span>
+          );
+        }
+
+        const pct = +(ratio * 100).toFixed(1);
+        const featherEnd = Math.min(100, +(pct + 10).toFixed(1));
+        return (
+          <span
+            key={idx}
+            style={{
+              backgroundImage: `linear-gradient(90deg, #fff1c6 0%, #f4c358 ${pct}%, rgba(240, 228, 212, 0.34) ${featherEnd}%, rgba(240, 228, 212, 0.34) 100%)`,
+              WebkitBackgroundClip: 'text',
+              backgroundClip: 'text',
+              color: 'transparent',
+              WebkitTextFillColor: 'transparent',
+              filter: 'drop-shadow(0 0 10px rgba(244, 198, 92, 0.35))',
+            }}
+          >
+            {seg.text}
+          </span>
+        );
+      })}
+    </span>
+  );
+};
 
 interface LyricDetailViewProps {
   isOpen: boolean;
   onClose: () => void;
+  audioRef: React.RefObject<HTMLAudioElement | null>;
   currentTrack: Track | null;
   isPlaying: boolean;
   playMode: PlayMode;
@@ -28,6 +96,7 @@ interface LyricDetailViewProps {
   duration: number;
   progressPercent: number;
   isFavorite: boolean;
+  showLyricTimestamps: boolean;
   parsedLyrics: ParsedLyrics;
   activeLyricIdx: number;
   lyricsLoading: boolean;
@@ -46,6 +115,7 @@ interface LyricDetailViewProps {
 export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
   isOpen,
   onClose,
+  audioRef,
   currentTrack,
   isPlaying,
   playMode,
@@ -53,6 +123,7 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
   duration,
   progressPercent,
   isFavorite,
+  showLyricTimestamps,
   parsedLyrics,
   activeLyricIdx,
   lyricsLoading,
@@ -69,6 +140,26 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
 }) => {
   const coverUrl = resolveAssetUrl(currentTrack?.coverPath);
   const manualScrollUntilRef = useRef(0);
+  const [smoothTime, setSmoothTime] = useState(currentTime);
+
+  // Sync smoothTime immediately on seek / pause / track change
+  useEffect(() => {
+    setSmoothTime(currentTime);
+  }, [currentTime, currentTrack?.id]);
+
+  // 60fps smooth clock solely while full-screen lyric stage is visible and playing
+  useEffect(() => {
+    if (!isOpen || !isPlaying || !parsedLyrics.synced) return;
+    let rafId = 0;
+    const tick = () => {
+      if (audioRef.current) {
+        setSmoothTime(audioRef.current.currentTime);
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [isOpen, isPlaying, parsedLyrics.synced, audioRef]);
 
   // Auto-scroll active lyric into center unless user recently scrolled manually
   useEffect(() => {
@@ -193,7 +284,7 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
             </div>
           </div>
 
-          {/* 右侧：交互式双语歌词 */}
+          {/* 右侧：交互式逐字扫色双语歌词 */}
           <div
             onWheel={pauseAutoScroll}
             onTouchMove={pauseAutoScroll}
@@ -233,6 +324,7 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
                       onClick={() => {
                         if (!parsedLyrics.synced) return;
                         manualScrollUntilRef.current = 0;
+                        setSmoothTime(line.time);
                         onSeekLyric(line.time);
                       }}
                       className={`group w-full text-center md:text-left px-4 py-2 rounded-2xl transition-all duration-300 block ${
@@ -240,7 +332,7 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
                       }`}
                     >
                       <div className="flex items-baseline justify-center md:justify-start gap-3">
-                        {parsedLyrics.synced && (
+                        {parsedLyrics.synced && showLyricTimestamps && (
                           <span
                             className={`hidden md:inline-block w-11 text-[11px] font-mono tabular-nums shrink-0 transition-opacity ${
                               isActive
@@ -255,13 +347,21 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
                           <p
                             className={`font-display font-bold leading-snug transition-all duration-300 ${
                               isActive
-                                ? 'text-2xl lg:text-[32px] text-[#fdf6e7] drop-shadow-[0_0_24px_rgba(244,211,130,0.28)]'
+                                ? 'text-2xl lg:text-[34px] origin-left'
                                 : parsedLyrics.synced
                                   ? 'text-lg lg:text-2xl text-[#d6c7b4]/35 group-hover:text-[#f5efe6]/75'
                                   : 'text-lg lg:text-2xl text-[#ece1d2]/80'
                             }`}
                           >
-                            {line.text}
+                            {isActive ? (
+                              <KaraokeLine
+                                line={line}
+                                currentTime={smoothTime}
+                                trackDuration={duration}
+                              />
+                            ) : (
+                              line.text
+                            )}
                           </p>
                           {line.translation && (
                             <p

@@ -475,6 +475,60 @@ export function useAudioPlayer({ libraryTracks, hydrated, notify }: UseAudioPlay
     };
   }, [togglePlay, handleNext, handlePrev, stepVolume]);
 
+  // Sync system MediaSession metadata & hardware media keys (GNOME / Windows / macOS)
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    const ms = navigator.mediaSession;
+    if (currentTrack) {
+      const coverUrl = resolveAssetUrl(currentTrack.coverPath);
+      try {
+        ms.metadata = new MediaMetadata({
+          title: currentTrack.name,
+          artist: currentTrack.artist,
+          album: currentTrack.album,
+          artwork: coverUrl ? [{ src: coverUrl }] : [],
+        });
+      } catch {
+        // ignore unsupported metadata fields
+      }
+    } else {
+      ms.metadata = null;
+    }
+    ms.playbackState = isPlaying ? 'playing' : currentTrack ? 'paused' : 'none';
+  }, [currentTrack, isPlaying]);
+
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    const ms = navigator.mediaSession;
+    const safeBind = (action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
+      try {
+        ms.setActionHandler(action, handler);
+      } catch {
+        // ignore unsupported action on older engines
+      }
+    };
+    safeBind('play', () => {
+      if (audioRef.current?.paused) actionsRef.current.togglePlay();
+    });
+    safeBind('pause', () => {
+      if (audioRef.current && !audioRef.current.paused) actionsRef.current.togglePlay();
+    });
+    safeBind('nexttrack', () => actionsRef.current.handleNext());
+    safeBind('previoustrack', () => actionsRef.current.handlePrev());
+    safeBind('seekto', (details) => {
+      if (typeof details.seekTime === 'number') {
+        seekTo(details.seekTime);
+      }
+    });
+    return () => {
+      safeBind('play', null);
+      safeBind('pause', null);
+      safeBind('nexttrack', null);
+      safeBind('previoustrack', null);
+      safeBind('seekto', null);
+    };
+  }, [seekTo]);
+
   const progressPercent = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
 
   return {

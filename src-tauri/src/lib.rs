@@ -2,11 +2,14 @@ mod lyrics;
 mod media_server;
 mod models;
 mod scanner;
+mod wayland_shortcuts;
 
 use media_server::{MediaServer, MediaServerInfo};
 use models::{CacheStats, ScanResult, Track};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use wayland_shortcuts::{ShortcutEnvInfo, WaylandShortcutState};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -48,6 +51,21 @@ fn register_media_paths(
             let _ = asset_scope.allow_file(file);
         }
     }
+}
+
+#[tauri::command]
+fn get_shortcut_environment(state: State<'_, WaylandShortcutState>) -> ShortcutEnvInfo {
+    wayland_shortcuts::get_env_info(&state)
+}
+
+#[tauri::command]
+async fn sync_wayland_shortcuts(
+    app_handle: AppHandle,
+    state: State<'_, WaylandShortcutState>,
+    shortcuts: HashMap<String, String>,
+    interactive: bool,
+) -> Result<ShortcutEnvInfo, String> {
+    wayland_shortcuts::sync_shortcuts(app_handle, &state, shortcuts, interactive).await
 }
 
 #[tauri::command]
@@ -146,6 +164,7 @@ pub fn run() {
         .manage(AppConfig {
             close_to_tray: Mutex::new(true),
         })
+        .manage(WaylandShortcutState::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_opener::init())
@@ -218,6 +237,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_media_server_info,
             register_media_paths,
+            get_shortcut_environment,
+            sync_wayland_shortcuts,
             scan_music_directories,
             get_music_files,
             get_track_lyrics,

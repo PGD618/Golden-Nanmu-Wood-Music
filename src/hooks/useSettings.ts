@@ -1,10 +1,14 @@
-import { useCallback, useEffect, useState, type MutableRefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import {
+  getShortcutEnvironment,
+  listenGlobalShortcutAction,
+  listenWaylandShortcutsUpdated,
   registerShortcut,
   setCloseToTray,
   storeGet,
   storeSet,
   syncAutoStart,
+  syncWaylandShortcuts,
   unregisterAllShortcuts,
 } from '../services/tauriBridge';
 import {
@@ -12,6 +16,7 @@ import {
   DEFAULT_SHORTCUTS,
   type AppSettings,
   type ShortcutAction,
+  type ShortcutEnvInfo,
   type ToastMessage,
 } from '../types/music';
 import { normalizeLegacyShortcut } from '../utils/shortcuts';
@@ -27,23 +32,74 @@ interface UseSettingsOptions {
 export function useSettings({ actionsRef, notify }: UseSettingsOptions) {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [shortcutErrors, setShortcutErrors] = useState<Partial<Record<ShortcutAction, string>>>({});
+  const [shortcutEnv, setShortcutEnv] = useState<ShortcutEnvInfo>({
+    platform: 'unknown',
+    isWayland: false,
+    portalAvailable: false,
+    portalBound: false,
+    boundTriggers: {},
+  });
+
+  // Deduplicate rapid double-triggers (e.g. OS global shortcut + window keydown arriving together)
+  const lastFiredRef = useRef<Partial<Record<ShortcutAction, number>>>({});
+
+  const triggerAction = useCallback(
+    (action: ShortcutAction) => {
+      const now = Date.now();
+      const prev = lastFiredRef.current[action] ?? 0;
+      if (now - prev < 160) return;
+      lastFiredRef.current[action] = now;
+
+      switch (action) {
+        case 'playPause':
+          actionsRef.current.togglePlay();
+          break;
+        case 'next':
+          actionsRef.current.handleNext();
+          break;
+        case 'prev':
+          actionsRef.current.handlePrev();
+          break;
+        case 'volUp':
+          actionsRef.current.stepVolume(0.1);
+          break;
+        case 'volDown':
+          actionsRef.current.stepVolume(-0.1);
+          break;
+      }
+    },
+    [actionsRef],
+  );
 
   const rebindShortcuts = useCallback(
-    async (target: AppSettings) => {
+    async (target: AppSettings, isWayland: boolean) => {
+      if (isWayland) {
+        // On Linux Wayland, global-hotkey X11 cannot grab keys across Wayland apps;
+        // use XDG Desktop Portal GlobalShortcuts instead.
+        setShortcutErrors({});
+        try {
+          const info = await syncWaylandShortcuts(target.shortcuts, false);
+          if (info) setShortcutEnv(info);
+        } catch (err) {
+          console.warn('Wayland GlobalShortcuts 同步失败:', err);
+        }
+        return {};
+      }
+
       await unregisterAllShortcuts();
       const errors: Partial<Record<ShortcutAction, string>> = {};
 
-      const bindings: Array<[ShortcutAction, string, () => void]> = [
-        ['playPause', target.shortcuts.playPause, () => actionsRef.current.togglePlay()],
-        ['next', target.shortcuts.next, () => actionsRef.current.handleNext()],
-        ['prev', target.shortcuts.prev, () => actionsRef.current.handlePrev()],
-        ['volUp', target.shortcuts.volUp, () => actionsRef.current.stepVolume(0.1)],
-        ['volDown', target.shortcuts.volDown, () => actionsRef.current.stepVolume(-0.1)],
+      const bindings: Array<[ShortcutAction, string]> = [
+        ['playPause', target.shortcuts.playPause],
+        ['next', target.shortcuts.next],
+        ['prev', target.shortcuts.prev],
+        ['volUp', target.shortcuts.volUp],
+        ['volDown', target.shortcuts.volDown],
       ];
 
-      for (const [action, accelerator, handler] of bindings) {
+      for (const [action, accelerator] of bindings) {
         if (!accelerator) continue;
-        const err = await registerShortcut(accelerator, handler);
+        const err = await registerShortcut(accelerator, () => triggerAction(action));
         if (err) {
           errors[action] = err;
         }
@@ -52,15 +108,54 @@ export function useSettings({ actionsRef, notify }: UseSettingsOptions) {
       setShortcutErrors(errors);
       return errors;
     },
-    [actionsRef],
+    [triggerAction],
   );
 
-  // Always hydrate AND bind shortcuts on initial mount (fixes Bug #1: first-run shortcuts not bound)
+  // Listen for Wayland Portal global shortcut activation & trigger change events
+  useEffect(() => {
+    let unlistenAction: (() => void) | null = null;
+    let unlistenUpdated: (() => void) | null = null;
+
+    const setupListeners = async () => {
+      unlistenAction = await listenGlobalShortcutAction((actionId) => {
+        if (
+          actionId === 'playPause' ||
+          actionId === 'next' ||
+          actionId === 'prev' ||
+          actionId === 'volUp' ||
+          actionId === 'volDown'
+        ) {
+          triggerAction(actionId);
+        }
+      });
+
+      unlistenUpdated = await listenWaylandShortcutsUpdated((triggers) => {
+        setShortcutEnv((prev) => ({
+          ...prev,
+          portalBound: Object.keys(triggers).length > 0,
+          boundTriggers: triggers,
+        }));
+      });
+    };
+
+    void setupListeners();
+    return () => {
+      unlistenAction?.();
+      unlistenUpdated?.();
+    };
+  }, [triggerAction]);
+
+  // Always hydrate AND bind shortcuts on initial mount
   useEffect(() => {
     let mounted = true;
     const init = async () => {
-      const saved = await storeGet<Partial<AppSettings>>(KEY_CONFIG);
+      const [saved, env] = await Promise.all([
+        storeGet<Partial<AppSettings>>(KEY_CONFIG),
+        getShortcutEnvironment(),
+      ]);
       if (!mounted) return;
+
+      setShortcutEnv(env);
 
       const mergedShortcuts = {
         ...DEFAULT_SHORTCUTS,
@@ -73,12 +168,13 @@ export function useSettings({ actionsRef, notify }: UseSettingsOptions) {
       const effective: AppSettings = {
         closeToTray: saved?.closeToTray ?? DEFAULT_SETTINGS.closeToTray,
         autoStart: saved?.autoStart ?? DEFAULT_SETTINGS.autoStart,
+        showLyricTimestamps: saved?.showLyricTimestamps ?? DEFAULT_SETTINGS.showLyricTimestamps,
         shortcuts: mergedShortcuts,
       };
 
       setSettings(effective);
       await setCloseToTray(effective.closeToTray);
-      await rebindShortcuts(effective);
+      await rebindShortcuts(effective, env.isWayland);
     };
 
     void init();
@@ -99,24 +195,26 @@ export function useSettings({ actionsRef, notify }: UseSettingsOptions) {
       }
 
       if (options?.rebind) {
-        const errors = await rebindShortcuts(next);
+        const errors = await rebindShortcuts(next, shortcutEnv.isWayland);
         const failedCount = Object.keys(errors).length;
         if (failedCount > 0) {
           notify(`有 ${failedCount} 个快捷键注册冲突，请更换按键组合`, 'warning');
         }
       }
     },
-    [notify, rebindShortcuts],
+    [notify, rebindShortcuts, shortcutEnv.isWayland],
   );
 
   const toggleCloseToTray = useCallback(async () => {
-    const next = { ...settings, closeToTray: !settings.closeToTray };
-    await applySettings(next);
+    await applySettings({ ...settings, closeToTray: !settings.closeToTray });
   }, [applySettings, settings]);
 
   const toggleAutoStart = useCallback(async () => {
-    const next = { ...settings, autoStart: !settings.autoStart };
-    await applySettings(next, { syncStartup: true });
+    await applySettings({ ...settings, autoStart: !settings.autoStart }, { syncStartup: true });
+  }, [applySettings, settings]);
+
+  const toggleShowLyricTimestamps = useCallback(async () => {
+    await applySettings({ ...settings, showLyricTimestamps: !settings.showLyricTimestamps });
   }, [applySettings, settings]);
 
   const updateShortcut = useCallback(
@@ -152,12 +250,35 @@ export function useSettings({ actionsRef, notify }: UseSettingsOptions) {
     notify('已恢复默认全局快捷键', 'success');
   }, [applySettings, notify, settings]);
 
+  const openWaylandShortcutConfig = useCallback(async () => {
+    try {
+      const info = await syncWaylandShortcuts(settings.shortcuts, true);
+      if (info) {
+        setShortcutEnv(info);
+        if (info.portalBound) {
+          notify('已同步 Wayland 系统全局快捷键', 'success');
+        } else {
+          notify('请在弹出的系统窗口中允许并配置全局快捷键', 'info');
+        }
+      }
+    } catch (err) {
+      notify(
+        `无法打开 Wayland 系统快捷键配置：${err instanceof Error ? err.message : String(err)}`,
+        'error',
+      );
+    }
+  }, [notify, settings.shortcuts]);
+
   return {
     settings,
+    shortcutEnv,
     shortcutErrors,
+    triggerAction,
     toggleCloseToTray,
     toggleAutoStart,
+    toggleShowLyricTimestamps,
     updateShortcut,
     resetShortcuts,
+    openWaylandShortcutConfig,
   };
 }

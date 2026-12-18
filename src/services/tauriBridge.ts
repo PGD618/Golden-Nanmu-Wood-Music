@@ -1,9 +1,10 @@
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { disable, enable, isEnabled } from '@tauri-apps/plugin-autostart';
 import { open } from '@tauri-apps/plugin-dialog';
 import { register, unregisterAll } from '@tauri-apps/plugin-global-shortcut';
 import { LazyStore } from '@tauri-apps/plugin-store';
-import type { CacheStats, ScanResult } from '../types/music';
+import type { CacheStats, ScanResult, ShortcutEnvInfo, ShortcutMap } from '../types/music';
 
 const STORAGE_PREFIX = 'nanmu_music_';
 let lazyStoreInstance: LazyStore | null = null;
@@ -195,4 +196,56 @@ export async function registerShortcut(
   } catch (err) {
     return err instanceof Error ? err.message : String(err);
   }
+}
+
+export async function getShortcutEnvironment(): Promise<ShortcutEnvInfo> {
+  if (!isTauriRuntime()) {
+    return {
+      platform: 'web',
+      isWayland: false,
+      portalAvailable: false,
+      portalBound: false,
+      boundTriggers: {},
+    };
+  }
+  try {
+    return await invoke<ShortcutEnvInfo>('get_shortcut_environment');
+  } catch {
+    return {
+      platform: 'unknown',
+      isWayland: false,
+      portalAvailable: false,
+      portalBound: false,
+      boundTriggers: {},
+    };
+  }
+}
+
+export async function syncWaylandShortcuts(
+  shortcuts: ShortcutMap,
+  interactive: boolean,
+): Promise<ShortcutEnvInfo | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<ShortcutEnvInfo>('sync_wayland_shortcuts', {
+    shortcuts,
+    interactive,
+  });
+}
+
+export async function listenGlobalShortcutAction(
+  handler: (actionId: string) => void,
+): Promise<UnlistenFn | null> {
+  if (!isTauriRuntime()) return null;
+  return listen<string>('global-shortcut-action', (event) => {
+    handler(event.payload);
+  });
+}
+
+export async function listenWaylandShortcutsUpdated(
+  handler: (triggers: Record<string, string>) => void,
+): Promise<UnlistenFn | null> {
+  if (!isTauriRuntime()) return null;
+  return listen<Record<string, string>>('wayland-shortcuts-updated', (event) => {
+    handler(event.payload);
+  });
 }
