@@ -1448,7 +1448,7 @@ dependencies = [
 
 [[package]]
 name = "golden-nanmu-wood-music"
-version = "0.2.4"
+version = "0.3.0"
 dependencies = [
  "futures-lite",
  "gtk",

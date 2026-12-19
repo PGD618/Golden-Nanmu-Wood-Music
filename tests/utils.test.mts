@@ -2,7 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseLyrics, findActiveLyricIndex } from '../src/utils/lrc.ts';
 import { keyboardEventToShortcut, normalizeLegacyShortcut } from '../src/utils/shortcuts.ts';
-import { formatTime, formatBytes, folderDisplayName } from '../src/utils/format.ts';
+import {
+  compareSemver,
+  folderDisplayName,
+  formatAudioBadge,
+  formatBytes,
+  formatChannels,
+  formatSampleRate,
+  formatTime,
+  isHiResTrack,
+} from '../src/utils/format.ts';
 
 test('parseLyrics expands multi-timestamp chorus lines and sorts chronologically', () => {
   const raw = `[ti:Test]
@@ -115,4 +124,26 @@ test('findActiveLyricIndex and shortcut/format utilities behave deterministicall
   assert.equal(formatTime(125.9), '2:05');
   assert.equal(formatBytes(1536), '1.5 KB');
   assert.equal(folderDisplayName('/home/user/Music/FLAC/'), 'FLAC');
+});
+
+test('audio quality formatters and semver comparison work accurately', () => {
+  assert.equal(formatSampleRate(44100), '44.1 kHz');
+  assert.equal(formatSampleRate(96000), '96 kHz');
+  assert.equal(formatChannels(2), '立体声 (2ch)');
+  assert.equal(isHiResTrack({ format: 'FLAC', bitDepth: 24, sampleRate: 48000 }), true);
+  assert.equal(isHiResTrack({ format: 'FLAC', bitDepth: 16, sampleRate: 44100 }), false);
+  assert.equal(isHiResTrack({ format: 'MP3', bitDepth: null, sampleRate: 48000 }), false);
+
+  assert.deepEqual(
+    formatAudioBadge({ format: 'FLAC', bitDepth: 24, sampleRate: 96000, bitrate: 2800 }),
+    { primary: 'Hi-Res', specText: '24bit/96kHz', isHiRes: true, isLossless: true },
+  );
+  assert.deepEqual(
+    formatAudioBadge({ format: 'MP3', bitDepth: null, sampleRate: null, bitrate: 320 }),
+    { primary: 'MP3', specText: '320kbps', isHiRes: false, isLossless: false },
+  );
+
+  assert.ok(compareSemver('0.3.0', '0.2.4') > 0);
+  assert.ok(compareSemver('v0.2.4', '0.3.0') < 0);
+  assert.equal(compareSemver('v0.3.0', '0.3.0'), 0);
 });

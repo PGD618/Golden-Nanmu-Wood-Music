@@ -21,6 +21,7 @@ interface UseAudioPlayerOptions {
   libraryTracks: Track[];
   hydrated: boolean;
   lyricOffsetMs?: number;
+  fadeDurationMs?: number;
   notify: (text: string, tone?: ToastMessage['tone']) => void;
 }
 
@@ -28,6 +29,7 @@ export function useAudioPlayer({
   libraryTracks,
   hydrated,
   lyricOffsetMs = 0,
+  fadeDurationMs = 250,
   notify,
 }: UseAudioPlayerOptions) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -47,6 +49,62 @@ export function useAudioPlayer({
   const pendingSeekRef = useRef<number | null>(null);
   const historyRef = useRef<string[]>([]);
   const lastPersistTimeRef = useRef(0);
+  const fadeRafRef = useRef(0);
+  const fadeTokenRef = useRef(0);
+  const fadingOutEndRef = useRef(false);
+  const fadeDurationRef = useRef(fadeDurationMs);
+  fadeDurationRef.current = fadeDurationMs;
+  const targetVolumeRef = useRef(muted ? 0 : volume);
+  targetVolumeRef.current = muted ? 0 : volume;
+
+  const cancelFade = useCallback(() => {
+    fadeTokenRef.current += 1;
+    if (fadeRafRef.current) {
+      window.cancelAnimationFrame(fadeRafRef.current);
+      fadeRafRef.current = 0;
+    }
+  }, []);
+
+  const animateVolume = useCallback(
+    (from: number, to: number, durationMs: number, onComplete?: () => void) => {
+      cancelFade();
+      const audio = audioRef.current;
+      if (!audio) {
+        onComplete?.();
+        return;
+      }
+      const clampedFrom = Math.max(0, Math.min(1, from));
+      const clampedTo = Math.max(0, Math.min(1, to));
+      if (durationMs <= 16 || Math.abs(clampedFrom - clampedTo) < 0.005) {
+        audio.volume = clampedTo;
+        onComplete?.();
+        return;
+      }
+
+      const token = fadeTokenRef.current;
+      const startTs = performance.now();
+      audio.volume = clampedFrom;
+
+      const step = (now: number) => {
+        if (token !== fadeTokenRef.current) return;
+        const p = Math.min(1, (now - startTs) / durationMs);
+        const eased = 0.5 - 0.5 * Math.cos(Math.PI * p);
+        audio.volume = clampedFrom + (clampedTo - clampedFrom) * eased;
+        if (p < 1) {
+          fadeRafRef.current = window.requestAnimationFrame(step);
+        } else {
+          fadeRafRef.current = 0;
+          audio.volume = clampedTo;
+          onComplete?.();
+        }
+      };
+
+      fadeRafRef.current = window.requestAnimationFrame(step);
+    },
+    [cancelFade],
+  );
+
+  useEffect(() => cancelFade, [cancelFade]);
 
   const currentIdx = useMemo(
     () => (currentTrackId ? queue.findIndex((t) => t.id === currentTrackId) : -1),
@@ -135,12 +193,13 @@ export function useAudioPlayer({
     [volume, muted, playMode, currentTrackId, currentTime],
   );
 
-  // Sync audio element volume when volume/muted state changes
+  // Sync audio element volume immediately when user adjusts volume/mute
   useEffect(() => {
+    cancelFade();
     if (audioRef.current) {
       audioRef.current.volume = muted ? 0 : volume;
     }
-  }, [volume, muted]);
+  }, [volume, muted, cancelFade]);
 
   // Ensure slider dragging never gets stuck if pointer is released outside slider
   useEffect(() => {
@@ -209,32 +268,56 @@ export function useAudioPlayer({
         }
       }
 
-      pendingSeekRef.current = null;
-      setCurrentTrackId(track.id);
-      setCurrentTime(0);
-      setDuration(track.duration || 0);
-
       const src = track.previewAudioUrl || resolveAssetUrl(track.path);
       if (!src) {
         notify(`无法解析音频路径：${track.name}`, 'error');
         return;
       }
 
-      audio.src = src;
-      audio.load();
-      audio.volume = muted ? 0 : volume;
-      audio
-        .play()
-        .then(() => {
-          persistSnapshot({ lastTrackId: track.id, lastTime: 0 });
-        })
-        .catch((err) => {
-          console.error('播放音频失败:', err);
-          setIsPlaying(false);
-          notify(`无法播放《${track.name}》，请检查文件是否存在或格式是否受支持`, 'error');
-        });
+      const fadeMs = fadeDurationRef.current;
+      const targetVol = targetVolumeRef.current;
+      const shouldFadeOutPrev =
+        fadeMs > 0 && !audio.paused && audio.volume > 0.02 && Boolean(audio.src);
+
+      const startTrack = () => {
+        fadingOutEndRef.current = false;
+        pendingSeekRef.current = null;
+        setCurrentTrackId(track.id);
+        setCurrentTime(0);
+        setDuration(track.duration || 0);
+
+        audio.src = src;
+        audio.load();
+        const freshTarget = targetVolumeRef.current;
+        const freshFadeMs = fadeDurationRef.current;
+        audio.volume = freshFadeMs > 0 && freshTarget > 0 ? 0 : freshTarget;
+        audio
+          .play()
+          .then(() => {
+            if (freshFadeMs > 0 && freshTarget > 0) {
+              animateVolume(0, freshTarget, freshFadeMs);
+            } else {
+              audio.volume = freshTarget;
+            }
+            persistSnapshot({ lastTrackId: track.id, lastTime: 0 });
+          })
+          .catch((err) => {
+            console.error('播放音频失败:', err);
+            audio.volume = freshTarget;
+            setIsPlaying(false);
+            notify(`无法播放《${track.name}》，请检查文件是否存在或格式是否受支持`, 'error');
+          });
+      };
+
+      if (shouldFadeOutPrev && targetVol > 0) {
+        const outMs = Math.min(Math.round(fadeMs * 0.45), 220);
+        animateVolume(audio.volume, 0, outMs, startTrack);
+      } else {
+        cancelFade();
+        startTrack();
+      }
     },
-    [currentTrackId, muted, notify, persistSnapshot, volume],
+    [animateVolume, cancelFade, currentTrackId, notify, persistSnapshot],
   );
 
   const playTrack = useCallback(
@@ -262,20 +345,47 @@ export function useAudioPlayer({
       return;
     }
 
+    const fadeMs = fadeDurationRef.current;
+    const targetVol = targetVolumeRef.current;
+
     if (audio.paused) {
       if (!audio.src) {
         loadAndPlay(currentTrack, false);
         return;
       }
-      audio.play().catch((err) => {
-        console.error('恢复播放失败:', err);
-        notify(`播放失败：${currentTrack.name}`, 'error');
-      });
+      cancelFade();
+      fadingOutEndRef.current = false;
+      const inMs = Math.min(fadeMs, 320);
+      audio.volume = inMs > 0 && targetVol > 0 ? 0 : targetVol;
+      audio
+        .play()
+        .then(() => {
+          if (inMs > 0 && targetVol > 0) {
+            animateVolume(0, targetVol, inMs);
+          } else {
+            audio.volume = targetVol;
+          }
+        })
+        .catch((err) => {
+          console.error('恢复播放失败:', err);
+          audio.volume = targetVol;
+          notify(`播放失败：${currentTrack.name}`, 'error');
+        });
     } else {
-      audio.pause();
-      persistSnapshot();
+      const outMs = Math.min(fadeMs, 240);
+      if (outMs > 0 && audio.volume > 0.01) {
+        animateVolume(audio.volume, 0, outMs, () => {
+          audio.pause();
+          audio.volume = targetVolumeRef.current;
+          persistSnapshot();
+        });
+      } else {
+        cancelFade();
+        audio.pause();
+        persistSnapshot();
+      }
     }
-  }, [currentTrack, loadAndPlay, notify, persistSnapshot, queue]);
+  }, [animateVolume, cancelFade, currentTrack, loadAndPlay, notify, persistSnapshot, queue]);
 
   const handleNext = useCallback(
     (autoAdvance = false) => {
@@ -284,8 +394,21 @@ export function useAudioPlayer({
       if (autoAdvance && playMode === 'loop' && currentTrack) {
         const audio = audioRef.current;
         if (audio) {
+          fadingOutEndRef.current = false;
+          const freshTarget = targetVolumeRef.current;
+          const freshFadeMs = fadeDurationRef.current;
           audio.currentTime = 0;
-          audio.play().catch(() => setIsPlaying(false));
+          audio.volume = freshFadeMs > 0 && freshTarget > 0 ? 0 : freshTarget;
+          audio
+            .play()
+            .then(() => {
+              if (freshFadeMs > 0 && freshTarget > 0) {
+                animateVolume(0, freshTarget, freshFadeMs);
+              } else {
+                audio.volume = freshTarget;
+              }
+            })
+            .catch(() => setIsPlaying(false));
         }
         return;
       }
@@ -342,6 +465,11 @@ export function useAudioPlayer({
       const clamped = Math.max(0, Math.min(seconds, Number.isFinite(maxDur) && maxDur > 0 ? maxDur : seconds));
       setCurrentTime(clamped);
       if (audio) {
+        fadingOutEndRef.current = false;
+        if (!audio.paused && audio.volume < targetVolumeRef.current) {
+          cancelFade();
+          audio.volume = targetVolumeRef.current;
+        }
         audio.currentTime = clamped;
       }
       persistSnapshot({ lastTime: clamped });
@@ -452,13 +580,29 @@ export function useAudioPlayer({
     setCurrentTime(t);
     if (Number.isFinite(audio.duration) && audio.duration > 0) {
       setDuration(audio.duration);
+      const fadeSec = fadeDurationRef.current / 1000;
+      const remaining = audio.duration - t;
+      if (
+        fadeSec > 0 &&
+        audio.duration > 6 &&
+        remaining > 0.05 &&
+        remaining <= fadeSec &&
+        !fadingOutEndRef.current &&
+        !audio.paused &&
+        targetVolumeRef.current > 0
+      ) {
+        fadingOutEndRef.current = true;
+        animateVolume(audio.volume, 0, Math.max(120, remaining * 1000));
+      } else if (remaining > fadeSec + 0.5 && fadingOutEndRef.current) {
+        fadingOutEndRef.current = false;
+      }
     }
     const now = Date.now();
     if (now - lastPersistTimeRef.current > 5000) {
       lastPersistTimeRef.current = now;
       persistSnapshot({ lastTime: t });
     }
-  }, [isDragging, persistSnapshot]);
+  }, [animateVolume, isDragging, persistSnapshot]);
 
   // Fresh action ref for global shortcuts (zero stale closures!)
   const actionsRef = useRef<PlayerControlActions>({

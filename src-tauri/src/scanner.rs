@@ -160,9 +160,19 @@ pub fn scan_directories(dir_paths: &[String], cover_cache_dir: &Path) -> Result<
             let mut duration = 0u64;
             let mut cover_path: Option<String> = None;
             let mut has_embedded_lyrics = false;
+            let mut sample_rate: Option<u32> = None;
+            let mut bit_depth: Option<u8> = None;
+            let mut bitrate: Option<u32> = None;
+            let mut channels: Option<u8> = None;
+            let file_size = fs::metadata(path).ok().map(|m| m.len());
 
             if let Ok(tagged_file) = Probe::open(path).and_then(|p| p.read()) {
-                duration = tagged_file.properties().duration().as_secs();
+                let props = tagged_file.properties();
+                duration = props.duration().as_secs();
+                sample_rate = props.sample_rate();
+                bit_depth = props.bit_depth();
+                bitrate = props.audio_bitrate().or_else(|| props.overall_bitrate());
+                channels = props.channels();
 
                 if let Some(tag) = tagged_file
                     .primary_tag()
@@ -220,6 +230,11 @@ pub fn scan_directories(dir_paths: &[String], cover_cache_dir: &Path) -> Result<
                 cover_path,
                 has_lyrics,
                 format: ext.to_uppercase(),
+                sample_rate,
+                bit_depth,
+                bitrate,
+                channels,
+                file_size,
             });
         }
     }
@@ -319,6 +334,7 @@ mod tests {
         assert_eq!(result.tracks.len(), 1);
         assert_eq!(result.tracks[0].name, "01 - Mountain Stream");
         assert_eq!(result.tracks[0].format, "FLAC");
+        assert_eq!(result.tracks[0].file_size, Some(15));
         assert!(result.tracks[0].has_lyrics);
         assert!(result.tracks[0].cover_path.is_some());
 

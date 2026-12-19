@@ -1,6 +1,6 @@
 [package]
 name = "golden-nanmu-wood-music"
-version = "0.2.4"
+version = "0.3.0"
 description = "金丝楠音乐 - 本地无损音乐播放器"
 authors = ["PGD618", "Golden-Nanmu-Wood-Music Contributors"]
 license = "MIT"

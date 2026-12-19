@@ -3,8 +3,17 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { disable, enable, isEnabled } from '@tauri-apps/plugin-autostart';
 import { open } from '@tauri-apps/plugin-dialog';
 import { register, unregisterAll } from '@tauri-apps/plugin-global-shortcut';
+import { openUrl } from '@tauri-apps/plugin-opener';
 import { LazyStore } from '@tauri-apps/plugin-store';
-import type { CacheStats, ScanResult, ShortcutEnvInfo, ShortcutMap } from '../types/music';
+import type {
+  CacheStats,
+  ReleaseUpdateInfo,
+  ScanResult,
+  ShortcutEnvInfo,
+  ShortcutMap,
+  ThemeMode,
+} from '../types/music';
+import { compareSemver } from '../utils/format';
 
 const STORAGE_PREFIX = 'nanmu_music_';
 let lazyStoreInstance: LazyStore | null = null;
@@ -156,6 +165,51 @@ export async function setCloseToTray(enabled: boolean): Promise<void> {
 export async function exitApplication(): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke('exit_app');
+}
+
+export async function revealInFileManager(path: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke('reveal_in_file_manager', { path });
+}
+
+export async function setWindowTheme(theme: ThemeMode): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke('set_window_theme', { theme });
+  } catch (err) {
+    console.warn('同步原生窗口主题失败:', err);
+  }
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (isTauriRuntime()) {
+    await openUrl(url);
+  } else {
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+}
+
+export async function checkLatestRelease(currentVersion: string): Promise<ReleaseUpdateInfo> {
+  const res = await fetch(
+    'https://api.github.com/repos/PGD618/Golden-Nanmu-Wood-Music/releases/latest',
+    { headers: { Accept: 'application/vnd.github+json' } },
+  );
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}`);
+  }
+  const data = (await res.json()) as {
+    tag_name?: string;
+    html_url?: string;
+    published_at?: string;
+  };
+  const latestTag = (data.tag_name || currentVersion).replace(/^v/i, '');
+  return {
+    latestVersion: latestTag,
+    hasUpdate: compareSemver(latestTag, currentVersion) > 0,
+    releaseUrl:
+      data.html_url || 'https://github.com/PGD618/Golden-Nanmu-Wood-Music/releases/latest',
+    publishedAt: data.published_at,
+  };
 }
 
 export async function syncAutoStart(enabled: boolean): Promise<void> {

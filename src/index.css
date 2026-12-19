@@ -1,41 +1,45 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(:root:not([data-theme="light"]), :root:not([data-theme="light"]) *));
 
 :root {
-  --nanmu-ebony: #0b0806;
-  --nanmu-lacquer: #140f0b;
-  --nanmu-surface: #1b150f;
-  --nanmu-gold-bright: #f4d382;
-  --nanmu-gold: #d49b38;
-  --nanmu-bronze: #8e5f1c;
-  --nanmu-jade: #163622;
-  --nanmu-ivory: #f5efe6;
-  --nanmu-sand: #b8a894;
-  --nanmu-bark: #756757;
-}
+  color-scheme: dark;
+  --bg-app: #0b0806;
+  --bg-sidebar: rgba(17, 12, 9, 0.96);
+  --bg-topbar: rgba(15, 11, 8, 0.78);
+  --bg-card: rgba(22, 17, 12, 0.62);
+  --bg-card-hover: rgba(31, 24, 17, 0.94);
+  --bg-elevated: rgba(26, 20, 14, 0.96);
+  --bg-subtle: rgba(255, 255, 255, 0.035);
+  --bg-subtle-hover: rgba(255, 255, 255, 0.075);
+  --bg-input: rgba(23, 17, 12, 0.95);
+  --bg-media: #100c09;
+  --bg-switch-off: rgba(255, 255, 255, 0.14);
+  --bg-overlay: rgba(0, 0, 0, 0.64);
+  --bg-badge-dark: rgba(13, 9, 6, 0.86);
 
-html,
-body,
-#root {
-  height: 100%;
-  width: 100%;
-  margin: 0;
-  padding: 0;
-  overflow: hidden;
-  background-color: var(--nanmu-ebony);
-  color: var(--nanmu-ivory);
-  font-family: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
-  user-select: none;
-  -webkit-font-smoothing: antialiased;
-}
+  --text-primary: #f5efe6;
+  --text-secondary: #cbbca9;
+  --text-muted: #968570;
+  --text-faint: #756757;
 
-.font-display {
-  font-family: "Noto Serif SC", "Source Han Serif CN", "Songti SC", "STSong", Georgia, serif;
-}
+  --accent-bright: #fae4a5;
+  --accent-light: #f4d382;
+  --accent: #d49b38;
+  --accent-deep: #b3791e;
+  --accent-soft: rgba(212, 155, 56, 0.14);
+  --accent-soft-strong: rgba(212, 155, 56, 0.24);
 
-/* --- 金丝楠木韵背景层次 --- */
-.nanmu-canvas {
-  background-color: var(--nanmu-ebony);
-  background-image:
+  --border-subtle: rgba(212, 155, 56, 0.12);
+  --border-medium: rgba(212, 155, 56, 0.24);
+  --border-strong: rgba(212, 155, 56, 0.44);
+
+  --slider-track: rgba(244, 211, 130, 0.14);
+  --slider-fill-start: #e5b755;
+  --slider-fill-end: #f4d382;
+  --slider-thumb-bg: #fdf6e7;
+
+  --brand-gradient: linear-gradient(90deg, #fae4a5 0%, #e2ab49 52%, #c4872b 100%);
+  --canvas-bg-image:
     radial-gradient(ellipse 68% 52% at 88% -8%, rgba(212, 155, 56, 0.12), transparent 62%),
     radial-gradient(ellipse 52% 48% at 6% 102%, rgba(22, 62, 37, 0.22), transparent 60%),
     radial-gradient(ellipse 40% 35% at 50% 45%, rgba(164, 108, 32, 0.05), transparent 70%),
@@ -46,22 +50,160 @@ body,
       transparent 1px,
       transparent 14px
     );
+  --panel-bg: linear-gradient(165deg, rgba(28, 21, 15, 0.98), rgba(16, 12, 9, 0.99));
+  --panel-shadow: inset 0 1px 0 rgba(244, 211, 130, 0.08), 0 20px 50px rgba(0, 0, 0, 0.62);
+  --dock-bg: linear-gradient(180deg, rgba(24, 18, 13, 0.97), rgba(13, 10, 7, 0.99));
+  --dock-shadow: inset 0 1px 0 rgba(244, 211, 130, 0.14), 0 18px 46px rgba(0, 0, 0, 0.68);
+  --scrollbar-thumb: rgba(212, 155, 56, 0.18);
+  --scrollbar-thumb-hover: rgba(244, 211, 130, 0.36);
+
+  /* Lyric Stage variables */
+  --lyric-stage-bg: #0b0806;
+  --lyric-veil: linear-gradient(to bottom, rgba(11, 8, 6, 0.68), rgba(16, 11, 8, 0.65) 50%, rgba(9, 7, 5, 0.9));
+  --lyric-ambient-opacity: 0.6;
+  --lyric-unsung: rgba(240, 228, 212, 0.34);
+  --lyric-sung: #fae09e;
+  --lyric-sweep-start: #fff1c6;
+  --lyric-sweep-mid: #f4c358;
+  --lyric-sung-shadow: 0 0 14px rgba(244, 198, 92, 0.36);
+  --lyric-inactive: rgba(214, 199, 180, 0.35);
+  --lyric-inactive-hover: rgba(245, 239, 230, 0.78);
+  --lyric-plain: rgba(236, 225, 210, 0.82);
+  --lyric-trans-active: #e3bb69;
+  --lyric-trans-inactive: rgba(166, 148, 126, 0.38);
+}
+
+/* 宣纸暖木 (Warm Xuan-Paper & Nanmu Wood Light Theme) */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg-app: #f6f0e4;
+  --bg-sidebar: rgba(239, 231, 216, 0.97);
+  --bg-topbar: rgba(246, 240, 228, 0.9);
+  --bg-card: rgba(255, 252, 245, 0.88);
+  --bg-card-hover: #ffffff;
+  --bg-elevated: rgba(253, 249, 241, 0.98);
+  --bg-subtle: rgba(132, 95, 38, 0.065);
+  --bg-subtle-hover: rgba(132, 95, 38, 0.12);
+  --bg-input: rgba(255, 253, 248, 0.96);
+  --bg-media: #e7dcc8;
+  --bg-switch-off: rgba(128, 96, 52, 0.24);
+  --bg-overlay: rgba(34, 24, 14, 0.36);
+  --bg-badge-dark: rgba(32, 22, 13, 0.82);
+
+  --text-primary: #261b12;
+  --text-secondary: #5a4633;
+  --text-muted: #7f6952;
+  --text-faint: #9d8871;
+
+  --accent-bright: #8a560b;
+  --accent-light: #a86b12;
+  --accent: #b87b1b;
+  --accent-deep: #8f5c0f;
+  --accent-soft: rgba(184, 123, 27, 0.12);
+  --accent-soft-strong: rgba(184, 123, 27, 0.2);
+
+  --border-subtle: rgba(154, 112, 48, 0.16);
+  --border-medium: rgba(154, 112, 48, 0.28);
+  --border-strong: rgba(168, 110, 22, 0.48);
+
+  --slider-track: rgba(145, 105, 45, 0.2);
+  --slider-fill-start: #c88924;
+  --slider-fill-end: #df9f32;
+  --slider-thumb-bg: #fffdf8;
+
+  --brand-gradient: linear-gradient(90deg, #8b5508 0%, #b87a19 52%, #925c0e 100%);
+  --canvas-bg-image:
+    radial-gradient(ellipse 68% 52% at 88% -8%, rgba(212, 155, 56, 0.16), transparent 60%),
+    radial-gradient(ellipse 52% 48% at 6% 102%, rgba(45, 106, 79, 0.09), transparent 58%),
+    repeating-linear-gradient(
+      118deg,
+      rgba(154, 112, 48, 0.024) 0px,
+      rgba(154, 112, 48, 0.024) 1px,
+      transparent 1px,
+      transparent 16px
+    );
+  --panel-bg: linear-gradient(165deg, rgba(255, 252, 246, 0.99), rgba(246, 239, 226, 0.99));
+  --panel-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 18px 44px rgba(56, 38, 16, 0.16);
+  --dock-bg: linear-gradient(180deg, rgba(255, 252, 246, 0.98), rgba(244, 236, 222, 0.99));
+  --dock-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 14px 36px rgba(64, 42, 16, 0.14);
+  --scrollbar-thumb: rgba(154, 112, 48, 0.22);
+  --scrollbar-thumb-hover: rgba(154, 112, 48, 0.42);
+
+  /* Lyric Stage variables (serene warm xuan-paper gallery) */
+  --lyric-stage-bg: #f5efe2;
+  --lyric-veil: linear-gradient(to bottom, rgba(246, 240, 228, 0.78), rgba(245, 238, 224, 0.72) 50%, rgba(238, 229, 212, 0.92));
+  --lyric-ambient-opacity: 0.28;
+  --lyric-unsung: rgba(44, 31, 20, 0.30);
+  --lyric-sung: #9c5f0b;
+  --lyric-sweep-start: #7f4b06;
+  --lyric-sweep-mid: #c7831b;
+  --lyric-sung-shadow: 0 2px 12px rgba(184, 123, 27, 0.22);
+  --lyric-inactive: rgba(62, 46, 32, 0.34);
+  --lyric-inactive-hover: rgba(38, 27, 18, 0.78);
+  --lyric-plain: rgba(44, 31, 20, 0.84);
+  --lyric-trans-active: #8a5a14;
+  --lyric-trans-inactive: rgba(98, 78, 58, 0.42);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+  font-family: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-display {
+  font-family: "Noto Serif SC", "Source Han Serif CN", "Songti SC", "STSong", Georgia, serif;
+}
+
+/* 去除 WebKitGTK/浏览器默认刺眼蓝色焦点外框，键盘 Tab 聚焦时统一改用温润金丝色 */
+button,
+[role="button"],
+[role="switch"],
+a,
+input[type="range"] {
+  outline: none;
+}
+
+button:focus-visible,
+[role="button"]:focus-visible,
+[role="switch"]:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--border-strong);
+  outline-offset: 2px;
+}
+
+.nanmu-brand-text {
+  background: var(--brand-gradient);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* --- 金丝楠木韵背景层次 --- */
+.nanmu-canvas {
+  background-color: var(--bg-app);
+  background-image: var(--canvas-bg-image);
 }
 
 .nanmu-panel {
-  background: linear-gradient(165deg, rgba(28, 21, 15, 0.97), rgba(16, 12, 9, 0.98));
-  border: 1px solid rgba(212, 155, 56, 0.16);
-  box-shadow:
-    inset 0 1px 0 rgba(244, 211, 130, 0.08),
-    0 20px 50px rgba(0, 0, 0, 0.6);
+  background: var(--panel-bg);
+  border: 1px solid var(--border-medium);
+  box-shadow: var(--panel-shadow);
 }
 
 .nanmu-dock {
-  background: linear-gradient(180deg, rgba(24, 18, 13, 0.96), rgba(13, 10, 7, 0.98));
-  border: 1px solid rgba(212, 155, 56, 0.22);
-  box-shadow:
-    inset 0 1px 0 rgba(244, 211, 130, 0.14),
-    0 18px 46px rgba(0, 0, 0, 0.68);
+  background: var(--dock-bg);
+  border: 1px solid var(--border-medium);
+  box-shadow: var(--dock-shadow);
 }
 
 .nanmu-card-opt {
@@ -74,14 +216,14 @@ body,
   color: #160f07;
   box-shadow:
     inset 0 1px 0 rgba(255, 244, 214, 0.45),
-    0 8px 24px rgba(200, 137, 41, 0.28);
+    0 8px 22px rgba(200, 137, 41, 0.28);
 }
 
 .nanmu-gold-btn:hover {
   background: linear-gradient(135deg, #f3cd76 0%, #d89835 55%, #b87922 100%);
   box-shadow:
     inset 0 1px 0 rgba(255, 248, 226, 0.55),
-    0 10px 28px rgba(212, 155, 56, 0.38);
+    0 10px 26px rgba(212, 155, 56, 0.38);
 }
 
 /* --- 滚动条 --- */
@@ -95,12 +237,12 @@ body,
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(212, 155, 56, 0.16);
+  background: var(--scrollbar-thumb);
   border-radius: 999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(244, 211, 130, 0.34);
+  background: var(--scrollbar-thumb-hover);
 }
 
 .custom-scrollbar {
@@ -148,24 +290,24 @@ body,
   width: 13px;
   height: 13px;
   border-radius: 50%;
-  background: #fdf6e7;
-  border: 2.5px solid #d49b38;
-  box-shadow: 0 0 12px rgba(244, 211, 130, 0.55);
+  background: var(--slider-thumb-bg);
+  border: 2.5px solid var(--accent);
+  box-shadow: 0 0 10px rgba(212, 155, 56, 0.45);
   transition: transform 0.18s ease, box-shadow 0.18s ease;
 }
 
 .nanmu-slider:hover::-webkit-slider-thumb {
   transform: scale(1.22);
-  box-shadow: 0 0 16px rgba(244, 211, 130, 0.8);
+  box-shadow: 0 0 14px rgba(212, 155, 56, 0.72);
 }
 
 .nanmu-slider::-moz-range-thumb {
   width: 13px;
   height: 13px;
   border-radius: 50%;
-  background: #fdf6e7;
-  border: 2.5px solid #d49b38;
-  box-shadow: 0 0 12px rgba(244, 211, 130, 0.55);
+  background: var(--slider-thumb-bg);
+  border: 2.5px solid var(--accent);
+  box-shadow: 0 0 10px rgba(212, 155, 56, 0.45);
   transition: transform 0.18s ease;
 }
 
@@ -196,20 +338,4 @@ body,
 .eq-bar-delay-2 {
   animation-delay: 0.36s;
   animation-duration: 0.96s;
-}
-
-/* --- 呼吸光晕 --- */
-@keyframes nanmu-glow {
-  0%, 100% {
-    opacity: 0.32;
-    transform: scale(0.98);
-  }
-  50% {
-    opacity: 0.54;
-    transform: scale(1.03);
-  }
-}
-
-.nanmu-aura-playing {
-  animation: nanmu-glow 4.5s ease-in-out infinite;
 }

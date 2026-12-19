@@ -11,9 +11,9 @@ on:
         type: boolean
         default: false
       release_tag:
-        description: '草稿版本号（仅开启创建草稿时生效，如 v0.2.4）'
+        description: '草稿版本号（仅开启创建草稿时生效，如 v0.3.0）'
         type: string
-        default: 'v0.2.4'
+        default: 'v0.3.0'
 
 jobs:
   build-tauri:

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { createDemoTracks } from '../services/demoData';
 import {
   clearCoverCache,
@@ -15,7 +15,6 @@ import type { CacheStats, ToastMessage, Track } from '../types/music';
 
 const KEY_LIBRARY_DIRS = 'library_dirs';
 const KEY_TRACKS_CACHE = 'tracks_cache_v2';
-const KEY_FAVORITES = 'favorites_v1';
 
 interface UseLibraryOptions {
   notify: (text: string, tone?: ToastMessage['tone']) => void;
@@ -24,12 +23,9 @@ interface UseLibraryOptions {
 export function useLibrary({ notify }: UseLibraryOptions) {
   const [tracks, setTracks] = useState<Track[]>([]);
   const [libraryDirs, setLibraryDirs] = useState<string[]>([]);
-  const [favorites, setFavorites] = useState<string[]>([]);
   const [isScanning, setIsScanning] = useState(false);
   const [hydrated, setHydrated] = useState(false);
   const [cacheStats, setCacheStats] = useState<CacheStats>({ fileCount: 0, totalBytes: 0 });
-
-  const favoriteSet = useMemo(() => new Set(favorites), [favorites]);
 
   const refreshCacheStats = useCallback(async () => {
     try {
@@ -85,16 +81,14 @@ export function useLibrary({ notify }: UseLibraryOptions) {
       // Ensure local HTTP media server info is ready BEFORE first render of covers/tracks
       await initMediaServer();
 
-      const [savedDirs, savedTracks, savedFavs] = await Promise.all([
+      const [savedDirs, savedTracks] = await Promise.all([
         storeGet<string[]>(KEY_LIBRARY_DIRS),
         storeGet<Track[]>(KEY_TRACKS_CACHE),
-        storeGet<string[]>(KEY_FAVORITES),
       ]);
       if (!active) return;
 
       const dirs = Array.isArray(savedDirs) ? savedDirs : [];
       const cachedTracks = Array.isArray(savedTracks) ? savedTracks : [];
-      const favs = Array.isArray(savedFavs) ? savedFavs : [];
 
       if (isTauriRuntime() && (dirs.length > 0 || cachedTracks.length > 0)) {
         const cachedFiles: string[] = [];
@@ -108,7 +102,6 @@ export function useLibrary({ notify }: UseLibraryOptions) {
 
       setLibraryDirs(dirs);
       setTracks(cachedTracks);
-      setFavorites(favs);
       setHydrated(true);
 
       await refreshCacheStats();
@@ -169,15 +162,6 @@ export function useLibrary({ notify }: UseLibraryOptions) {
     await runScan(libraryDirs, false);
   }, [libraryDirs, notify, runScan]);
 
-  const toggleFavorite = useCallback((trackId: string) => {
-    setFavorites((prev) => {
-      const exists = prev.includes(trackId);
-      const next = exists ? prev.filter((id) => id !== trackId) : [...prev, trackId];
-      void storeSet(KEY_FAVORITES, next);
-      return next;
-    });
-  }, []);
-
   const handleClearCoverCache = useCallback(async () => {
     try {
       const removed = await clearCoverCache();
@@ -191,22 +175,18 @@ export function useLibrary({ notify }: UseLibraryOptions) {
   const loadPreviewDemo = useCallback(() => {
     const demo = createDemoTracks();
     setTracks(demo);
-    setFavorites([demo[0].id, demo[1].id]);
-    notify('已载入 6 首金丝楠预览示例曲目（含双语同步歌词）', 'success');
+    notify('已载入 6 首金丝楠预览示例曲目（含逐字双语歌词与无损规格）', 'success');
   }, [notify]);
 
   return {
     tracks,
     libraryDirs,
-    favorites,
-    favoriteSet,
     isScanning,
     hydrated,
     cacheStats,
     importDirectory,
     removeDirectory,
     rescanLibrary,
-    toggleFavorite,
     refreshCacheStats,
     handleClearCoverCache,
     loadPreviewDemo,

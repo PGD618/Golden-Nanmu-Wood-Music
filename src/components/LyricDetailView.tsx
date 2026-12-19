@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
-  Heart,
   ListMusic,
   Pause,
   Play,
@@ -16,14 +15,35 @@ import {
 import logo from '../assets/logo.png';
 import { useAmbientCover } from '../hooks/useAmbientCover';
 import { resolveAssetUrl } from '../services/tauriBridge';
-import type { PlayMode, Track } from '../types/music';
-import { formatTime } from '../utils/format';
-import { findActiveLyricIndex, type LyricLine, type LyricWord, type ParsedLyrics } from '../utils/lrc';
+import type { PlayMode, ThemeMode, Track } from '../types/music';
+import { formatAudioBadge, formatTime } from '../utils/format';
+import {
+  findActiveLyricIndex,
+  type LyricLine,
+  type LyricWord,
+  type ParsedLyrics,
+} from '../utils/lrc';
 import { CoverImage } from './CoverImage';
 
-const UNSUNG_COLOR = 'rgba(240, 228, 212, 0.34)';
-const SUNG_COLOR = '#fae09e';
-const SUNG_SHADOW = '0 0 14px rgba(244, 198, 92, 0.36)';
+const KARAOKE_PALETTES: Record<
+  ThemeMode,
+  { unsung: string; sung: string; sweepStart: string; sweepMid: string; shadow: string }
+> = {
+  dark: {
+    unsung: 'rgba(240, 228, 212, 0.34)',
+    sung: '#fae09e',
+    sweepStart: '#fff1c6',
+    sweepMid: '#f4c358',
+    shadow: '0 0 14px rgba(244, 198, 92, 0.36)',
+  },
+  light: {
+    unsung: 'rgba(44, 31, 20, 0.28)',
+    sung: '#9c5f0b',
+    sweepStart: '#7f4b06',
+    sweepMid: '#c7831b',
+    shadow: '0 2px 12px rgba(184, 123, 27, 0.22)',
+  },
+};
 
 interface KaraokeLineProps {
   words: LyricWord[];
@@ -31,20 +51,20 @@ interface KaraokeLineProps {
   isPlaying: boolean;
   currentTime: number;
   lyricOffsetMs: number;
+  theme: ThemeMode;
 }
 
 /**
  * Zero-React-rerender 60fps Enhanced LRC karaoke sweep.
  * Strictly driven by official `<mm:ss.xx>` WordSpan `[start, end]` bounds.
- * Updates ONLY the 1–2 currently sweeping word spans directly via DOM refs.
  */
 const KaraokeLine: React.FC<KaraokeLineProps> = React.memo(
-  ({ words, audioRef, isPlaying, currentTime, lyricOffsetMs }) => {
+  ({ words, audioRef, isPlaying, currentTime, lyricOffsetMs, theme }) => {
     const spanRefs = useRef<Array<HTMLSpanElement | null>>([]);
-    // State cache per span: -1 uninitialized, 0 unsung, 1 sweeping, 2 sung
     const spanStateRef = useRef<Int8Array>(new Int8Array(0));
     const offsetSecRef = useRef(lyricOffsetMs / 1000);
     offsetSecRef.current = lyricOffsetMs / 1000;
+    const palette = KARAOKE_PALETTES[theme];
 
     const paintAtTime = useCallback(
       (rawAudioTime: number) => {
@@ -62,12 +82,7 @@ const KaraokeLine: React.FC<KaraokeLineProps> = React.memo(
           if (!el) continue;
 
           const span = seg.end - seg.start;
-          let ratio: number;
-          if (span <= 0.001) {
-            ratio = t >= seg.start ? 1 : 0;
-          } else {
-            ratio = (t - seg.start) / span;
-          }
+          const ratio = span <= 0.001 ? (t >= seg.start ? 1 : 0) : (t - seg.start) / span;
 
           if (ratio >= 0.999) {
             if (states[i] !== 2) {
@@ -75,8 +90,8 @@ const KaraokeLine: React.FC<KaraokeLineProps> = React.memo(
               el.style.webkitBackgroundClip = '';
               el.style.backgroundClip = '';
               el.style.webkitTextFillColor = '';
-              el.style.color = SUNG_COLOR;
-              el.style.textShadow = SUNG_SHADOW;
+              el.style.color = palette.sung;
+              el.style.textShadow = palette.shadow;
               states[i] = 2;
             }
           } else if (ratio <= 0.001) {
@@ -86,7 +101,7 @@ const KaraokeLine: React.FC<KaraokeLineProps> = React.memo(
               el.style.backgroundClip = '';
               el.style.webkitTextFillColor = '';
               el.style.textShadow = '';
-              el.style.color = UNSUNG_COLOR;
+              el.style.color = palette.unsung;
               states[i] = 0;
             }
           } else {
@@ -97,21 +112,19 @@ const KaraokeLine: React.FC<KaraokeLineProps> = React.memo(
             el.style.webkitTextFillColor = 'transparent';
             el.style.webkitBackgroundClip = 'text';
             el.style.backgroundClip = 'text';
-            el.style.backgroundImage = `linear-gradient(90deg, #fff1c6 0%, #f4c358 ${pct}%, ${UNSUNG_COLOR} ${featherEnd}%, ${UNSUNG_COLOR} 100%)`;
+            el.style.backgroundImage = `linear-gradient(90deg, ${palette.sweepStart} 0%, ${palette.sweepMid} ${pct}%, ${palette.unsung} ${featherEnd}%, ${palette.unsung} 100%)`;
             states[i] = 1;
           }
         }
       },
-      [words],
+      [words, palette],
     );
 
-    // Paint immediately on mount, seek, pause, or offset adjustment
     useEffect(() => {
       spanStateRef.current = new Int8Array(words.length).fill(-1);
       paintAtTime(audioRef.current?.currentTime ?? currentTime);
-    }, [words, currentTime, lyricOffsetMs, audioRef, paintAtTime]);
+    }, [words, currentTime, lyricOffsetMs, theme, audioRef, paintAtTime]);
 
-    // 60fps direct DOM sweep while playing (zero React setState!)
     useEffect(() => {
       if (!isPlaying) return;
       let rafId = 0;
@@ -136,7 +149,7 @@ const KaraokeLine: React.FC<KaraokeLineProps> = React.memo(
               ref={(node) => {
                 spanRefs.current[idx] = node;
               }}
-              style={{ color: UNSUNG_COLOR }}
+              style={{ color: palette.unsung }}
             >
               {seg.text}
             </span>
@@ -158,6 +171,7 @@ interface LyricRowProps {
   isPlaying: boolean;
   currentTime: number;
   lyricOffsetMs: number;
+  theme: ThemeMode;
   onSelect: (time: number) => void;
 }
 
@@ -173,6 +187,7 @@ const LyricRow: React.FC<LyricRowProps> = React.memo(
     isPlaying,
     currentTime,
     lyricOffsetMs,
+    theme,
     onSelect,
   }) => {
     const hasWordSpans = Boolean(line.words && line.words.length > 0);
@@ -185,7 +200,7 @@ const LyricRow: React.FC<LyricRowProps> = React.memo(
           if (synced) onSelect(line.time);
         }}
         className={`group w-full text-center md:text-left px-4 py-2.5 rounded-2xl transition-colors duration-200 block ${
-          synced ? 'cursor-pointer hover:bg-[#d49b38]/8' : 'cursor-default'
+          synced ? 'cursor-pointer hover:bg-[var(--accent-soft)]' : 'cursor-default'
         }`}
       >
         <div className="flex items-baseline justify-center md:justify-start gap-3">
@@ -193,8 +208,8 @@ const LyricRow: React.FC<LyricRowProps> = React.memo(
             <span
               className={`hidden md:inline-block w-11 text-[11px] font-mono tabular-nums shrink-0 transition-opacity duration-200 ${
                 isActive
-                  ? 'text-[#f4d382]/90 opacity-100'
-                  : 'text-[#8c7b66] opacity-0 group-hover:opacity-100'
+                  ? 'text-[var(--accent-light)] opacity-100'
+                  : 'text-[var(--text-muted)] opacity-0 group-hover:opacity-100'
               }`}
             >
               {formatTime(line.time)}
@@ -208,14 +223,14 @@ const LyricRow: React.FC<LyricRowProps> = React.memo(
             <p
               className={`font-display font-bold leading-snug text-[21px] lg:text-[26px] transition-colors duration-200 ${
                 isActive
-                  ? 'text-[#fae09e]'
+                  ? 'text-[var(--lyric-sung)]'
                   : synced
-                    ? 'text-[#d6c7b4]/35 group-hover:text-[#f5efe6]/75'
-                    : 'text-[#ece1d2]/80'
+                    ? 'text-[var(--lyric-inactive)] group-hover:text-[var(--lyric-inactive-hover)]'
+                    : 'text-[var(--lyric-plain)]'
               }`}
               style={
                 isActive && !hasWordSpans
-                  ? { textShadow: '0 0 18px rgba(244, 198, 92, 0.34)' }
+                  ? { textShadow: 'var(--lyric-sung-shadow)' }
                   : undefined
               }
             >
@@ -226,6 +241,7 @@ const LyricRow: React.FC<LyricRowProps> = React.memo(
                   isPlaying={isPlaying}
                   currentTime={currentTime}
                   lyricOffsetMs={lyricOffsetMs}
+                  theme={theme}
                 />
               ) : (
                 line.text
@@ -235,8 +251,8 @@ const LyricRow: React.FC<LyricRowProps> = React.memo(
               <p
                 className={`mt-1.5 text-sm md:text-[15px] transition-colors duration-200 ${
                   isActive
-                    ? 'text-[#e3bb69]'
-                    : 'text-[#a6947e]/35 group-hover:text-[#c7b396]/70'
+                    ? 'text-[var(--lyric-trans-active)]'
+                    : 'text-[var(--lyric-trans-inactive)]'
                 }`}
               >
                 {line.translation}
@@ -259,7 +275,7 @@ interface LyricDetailViewProps {
   currentTime: number;
   duration: number;
   progressPercent: number;
-  isFavorite: boolean;
+  theme: ThemeMode;
   showLyricTimestamps: boolean;
   showLyricTranslation: boolean;
   onToggleLyricTranslation: () => void;
@@ -276,7 +292,6 @@ interface LyricDetailViewProps {
   onSeekChange: (seconds: number) => void;
   onSeekEnd: () => void;
   onSeekLyric: (seconds: number) => void;
-  onToggleFavorite: () => void;
   onOpenQueue: () => void;
 }
 
@@ -295,7 +310,7 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
   currentTime,
   duration,
   progressPercent,
-  isFavorite,
+  theme,
   showLyricTimestamps,
   showLyricTranslation,
   onToggleLyricTranslation,
@@ -312,7 +327,6 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
   onSeekChange,
   onSeekEnd,
   onSeekLyric,
-  onToggleFavorite,
   onOpenQueue,
 }) => {
   const [shouldRender, setShouldRender] = useState(isOpen);
@@ -322,19 +336,17 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
 
   const coverUrl = resolveAssetUrl(currentTrack?.coverPath);
   const ambientUrl = useAmbientCover(shouldRender ? coverUrl : undefined);
+  const badge = currentTrack ? formatAudioBadge(currentTrack) : null;
 
   const lyricsContainerRef = useRef<HTMLDivElement | null>(null);
   const offsetPanelRef = useRef<HTMLDivElement | null>(null);
   const manualScrollUntilRef = useRef(0);
   const scrollRafRef = useRef(0);
 
-  // Keep in sync immediately on seek / pause / track change / offset change
   useEffect(() => {
     setActiveLyricIdx(fallbackActiveIdx);
   }, [fallbackActiveIdx]);
 
-  // 60fps precision line-switch watcher: eliminates HTML5 <audio> ~250ms onTimeUpdate lag
-  // that caused the first character of a new line to jump. Only calls setState when line index actually changes!
   useEffect(() => {
     if (!isOpen || !isPlaying || !parsedLyrics.synced || parsedLyrics.lines.length === 0) return;
     let rafId = 0;
@@ -453,7 +465,6 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
   const handleSelectLyric = useCallback(
     (time: number) => {
       manualScrollUntilRef.current = 0;
-      // Seek to audio time matching this lyric timestamp under current clock offset
       const targetAudioSec = Math.max(0, time - lyricOffsetMs / 1000);
       onSeekLyric(targetAudioSec);
     },
@@ -464,10 +475,8 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
 
   return (
     <div
-      className={`fixed inset-0 z-[100] bg-[#0b0806] transition-[transform,opacity] duration-300 ease-out will-change-transform ${
-        visible
-          ? 'translate-y-0 opacity-100'
-          : 'translate-y-8 opacity-0 pointer-events-none'
+      className={`fixed inset-0 z-[100] bg-[var(--lyric-stage-bg)] transition-[transform,opacity] duration-300 ease-out will-change-transform ${
+        visible ? 'translate-y-0 opacity-100' : 'translate-y-8 opacity-0 pointer-events-none'
       }`}
     >
       {/* 离屏预模糊氛围底图 */}
@@ -476,33 +485,40 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
           src={ambientUrl}
           alt=""
           aria-hidden="true"
-          className="absolute inset-0 w-full h-full object-cover opacity-60 pointer-events-none select-none"
+          style={{ opacity: 'var(--lyric-ambient-opacity)' }}
+          className="absolute inset-0 w-full h-full object-cover pointer-events-none select-none"
         />
       ) : (
         <div
           className="absolute inset-0 pointer-events-none"
           style={{
             background:
-              'radial-gradient(ellipse 75% 65% at 28% 35%, rgba(92, 59, 20, 0.45), rgba(18, 40, 26, 0.35) 55%, #0b0806 100%)',
+              theme === 'light'
+                ? 'radial-gradient(ellipse 75% 65% at 28% 35%, rgba(212, 155, 56, 0.2), rgba(45, 106, 79, 0.08) 55%, #f5efe2 100%)'
+                : 'radial-gradient(ellipse 75% 65% at 28% 35%, rgba(92, 59, 20, 0.45), rgba(18, 40, 26, 0.35) 55%, #0b0806 100%)',
           }}
         />
       )}
-      <div className="absolute inset-0 bg-gradient-to-b from-[#0b0806]/68 via-[#100b08]/65 to-[#090705]/90 pointer-events-none" />
+      <div
+        className="absolute inset-0 pointer-events-none"
+        style={{ background: 'var(--lyric-veil)' }}
+      />
 
       <div className="relative h-full w-full flex flex-col px-8 md:px-14 py-7 max-w-[1520px] mx-auto">
         {/* 顶栏 */}
         <header className="flex items-center justify-between shrink-0 mb-6">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl overflow-hidden ring-1 ring-[#f4d382]/35 bg-[#152e1d]">
+            <div className="w-10 h-10 rounded-xl overflow-hidden ring-1 ring-[var(--border-strong)] bg-[#152e1d]">
               <img src={logo} alt="金丝楠音乐" className="w-full h-full object-cover" />
             </div>
             <div>
-              <span className="font-display text-base font-bold text-[#fae4a5] tracking-widest">
+              <span className="font-display text-base font-bold text-[var(--accent-bright)] tracking-widest">
                 金丝楠音乐
               </span>
               {currentTrack && (
-                <p className="text-[11px] text-[#9e8d77]">
-                  {currentTrack.album} · {currentTrack.format}
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  {currentTrack.album} ·{' '}
+                  {badge?.specText ? `${badge.primary} ${badge.specText}` : currentTrack.format}
                   {parsedLyrics.hasEnhancedWords ? ' · 逐字歌词' : ''}
                 </p>
               )}
@@ -510,7 +526,6 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
-            {/* 双语翻译一键开关（仅含译文的歌曲显示） */}
             {parsedLyrics.hasTranslations && (
               <button
                 type="button"
@@ -518,15 +533,14 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
                 title={showLyricTranslation ? '隐藏中文翻译' : '显示中文翻译'}
                 className={`px-3 py-2 rounded-full border text-xs font-medium transition-colors cursor-pointer ${
                   showLyricTranslation
-                    ? 'bg-[#d49b38]/20 border-[#d49b38]/45 text-[#fae4a5]'
-                    : 'bg-white/5 hover:bg-[#d49b38]/12 border-[#d49b38]/15 text-[#8c7b66] hover:text-[#d4c4b0]'
+                    ? 'bg-[var(--accent-soft-strong)] border-[var(--border-strong)] text-[var(--accent-bright)]'
+                    : 'bg-[var(--bg-subtle)] hover:bg-[var(--accent-soft)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                 }`}
               >
                 译
               </button>
             )}
 
-            {/* 全局音频缓冲延迟微调（适配蓝牙/PipeWire/DAC） */}
             <div ref={offsetPanelRef} className="relative">
               <button
                 type="button"
@@ -534,8 +548,8 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
                 title="歌词时钟偏移微调（适配蓝牙/音频缓冲延迟）"
                 className={`flex items-center gap-1.5 px-3 py-2 rounded-full border text-xs transition-colors cursor-pointer ${
                   isOffsetOpen || lyricOffsetMs !== 0
-                    ? 'bg-[#d49b38]/18 border-[#d49b38]/40 text-[#fae4a5]'
-                    : 'bg-white/5 hover:bg-[#d49b38]/15 border-[#d49b38]/15 text-[#d4c4b0] hover:text-[#fae4a5]'
+                    ? 'bg-[var(--accent-soft-strong)] border-[var(--border-strong)] text-[var(--accent-bright)]'
+                    : 'bg-[var(--bg-subtle)] hover:bg-[var(--accent-soft)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--accent-bright)]'
                 }`}
               >
                 <SlidersHorizontal size={14} />
@@ -547,16 +561,16 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
               </button>
 
               {isOffsetOpen && (
-                <div className="absolute right-0 mt-2 w-72 p-4 rounded-2xl nanmu-panel z-50 border border-[#d49b38]/28 shadow-[0_18px_42px_rgba(0,0,0,0.82)] space-y-3">
+                <div className="absolute right-0 mt-2 w-72 p-4 rounded-2xl nanmu-panel z-50 space-y-3">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-[#fae4a5]">
+                    <span className="text-xs font-semibold text-[var(--accent-bright)]">
                       歌词延迟校准
                     </span>
                     <button
                       type="button"
                       onClick={() => onChangeLyricOffsetMs(0)}
                       disabled={lyricOffsetMs === 0}
-                      className="flex items-center gap-1 text-[11px] text-[#a99883] hover:text-[#fae4a5] disabled:opacity-35 cursor-pointer"
+                      className="flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--accent-bright)] disabled:opacity-35 cursor-pointer"
                     >
                       <RotateCcw size={11} />
                       重置
@@ -567,37 +581,37 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
                     <button
                       type="button"
                       onClick={() => onChangeLyricOffsetMs(lyricOffsetMs - 200)}
-                      className="px-2 py-1.5 rounded-lg bg-white/5 hover:bg-[#d49b38]/18 text-[11px] font-mono text-[#d8cab8] cursor-pointer"
+                      className="px-2 py-1.5 rounded-lg bg-[var(--bg-subtle)] hover:bg-[var(--accent-soft)] text-[11px] font-mono text-[var(--text-secondary)] cursor-pointer"
                     >
                       -200
                     </button>
                     <button
                       type="button"
                       onClick={() => onChangeLyricOffsetMs(lyricOffsetMs - 50)}
-                      className="px-2 py-1.5 rounded-lg bg-white/5 hover:bg-[#d49b38]/18 text-[11px] font-mono text-[#d8cab8] cursor-pointer"
+                      className="px-2 py-1.5 rounded-lg bg-[var(--bg-subtle)] hover:bg-[var(--accent-soft)] text-[11px] font-mono text-[var(--text-secondary)] cursor-pointer"
                     >
                       -50
                     </button>
-                    <span className="flex-1 text-center text-xs font-mono tabular-nums font-semibold text-[#f4d382]">
+                    <span className="flex-1 text-center text-xs font-mono tabular-nums font-semibold text-[var(--accent-bright)]">
                       {formatOffsetLabel(lyricOffsetMs)}
                     </span>
                     <button
                       type="button"
                       onClick={() => onChangeLyricOffsetMs(lyricOffsetMs + 50)}
-                      className="px-2 py-1.5 rounded-lg bg-white/5 hover:bg-[#d49b38]/18 text-[11px] font-mono text-[#d8cab8] cursor-pointer"
+                      className="px-2 py-1.5 rounded-lg bg-[var(--bg-subtle)] hover:bg-[var(--accent-soft)] text-[11px] font-mono text-[var(--text-secondary)] cursor-pointer"
                     >
                       +50
                     </button>
                     <button
                       type="button"
                       onClick={() => onChangeLyricOffsetMs(lyricOffsetMs + 200)}
-                      className="px-2 py-1.5 rounded-lg bg-white/5 hover:bg-[#d49b38]/18 text-[11px] font-mono text-[#d8cab8] cursor-pointer"
+                      className="px-2 py-1.5 rounded-lg bg-[var(--bg-subtle)] hover:bg-[var(--accent-soft)] text-[11px] font-mono text-[var(--text-secondary)] cursor-pointer"
                     >
                       +200
                     </button>
                   </div>
 
-                  <p className="text-[11px] text-[#8f7e69] leading-relaxed">
+                  <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
                     正值使歌词提前、负值使歌词延后，用于补偿蓝牙耳机或系统音频缓冲延迟。
                   </p>
                 </div>
@@ -605,16 +619,18 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
             </div>
 
             <button
+              type="button"
               onClick={onOpenQueue}
               title="播放队列"
-              className="p-2.5 rounded-full bg-white/5 hover:bg-[#d49b38]/15 border border-[#d49b38]/15 text-[#d4c4b0] hover:text-[#fae4a5] transition-colors cursor-pointer"
+              className="p-2.5 rounded-full bg-[var(--bg-subtle)] hover:bg-[var(--accent-soft)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--accent-bright)] transition-colors cursor-pointer"
             >
               <ListMusic size={18} />
             </button>
             <button
+              type="button"
               onClick={onClose}
               title="收起全屏歌词 (Esc)"
-              className="p-2.5 rounded-full bg-white/5 hover:bg-white/12 border border-white/10 text-[#f5efe6] transition-colors cursor-pointer"
+              className="p-2.5 rounded-full bg-[var(--bg-subtle)] hover:bg-[var(--bg-subtle-hover)] border border-[var(--border-subtle)] text-[var(--text-primary)] transition-colors cursor-pointer"
             >
               <ChevronDown size={22} />
             </button>
@@ -622,23 +638,26 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
         </header>
 
         {/* 中间主舞台 */}
-        <div className="flex-1 flex flex-col md:flex-row items-center gap-8 lg:gap-16 min-h-0 overflow-hidden">
-          {/* 左侧：黑金封面展示 */}
+        <div className="flex-1 flex flex-col md:flex-row items-center gap-8 lg:gap-16 min-h-0">
           <div className="w-full max-w-[280px] md:w-[300px] lg:w-[380px] lg:max-w-[380px] shrink-0 flex flex-col items-center md:items-start">
             <div className="relative w-full aspect-square">
               <div
-                className={`absolute -inset-8 rounded-full pointer-events-none transition-opacity duration-500 ${
+                className={`absolute -inset-6 rounded-full pointer-events-none transition-opacity duration-500 ${
                   isPlaying ? 'opacity-100' : 'opacity-25'
                 }`}
                 style={{
                   background:
-                    'radial-gradient(circle, rgba(212,155,56,0.22) 0%, rgba(27,74,44,0.12) 48%, transparent 72%)',
+                    theme === 'light'
+                      ? 'radial-gradient(circle, rgba(196,139,40,0.18) 0%, transparent 68%)'
+                      : 'radial-gradient(circle, rgba(212,155,56,0.22) 0%, rgba(27,74,44,0.1) 48%, transparent 72%)',
                 }}
               />
               <div
-                className={`relative w-full h-full rounded-[28px] overflow-hidden ring-1 ring-[#f4d382]/28 shadow-[0_24px_56px_rgba(0,0,0,0.72)] transition-[transform,opacity] duration-500 ${
-                  isPlaying ? 'scale-100 opacity-100' : 'scale-[0.95] opacity-85'
-                }`}
+                className={`relative w-full h-full rounded-[28px] overflow-hidden ring-1 ring-[var(--border-medium)] transition-[transform,opacity] duration-500 ${
+                  theme === 'light'
+                    ? 'shadow-[0_18px_40px_rgba(68,45,16,0.18)]'
+                    : 'shadow-[0_24px_56px_rgba(0,0,0,0.68)]'
+                } ${isPlaying ? 'scale-100 opacity-100' : 'scale-[0.95] opacity-85'}`}
               >
                 <CoverImage
                   coverPath={currentTrack?.coverPath}
@@ -651,36 +670,21 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
             </div>
 
             <div className="w-full mt-7 text-center md:text-left">
-              <div className="flex items-center justify-center md:justify-between gap-3">
-                <h2 className="font-display text-2xl lg:text-3xl font-bold text-[#f5efe6] truncate">
-                  {currentTrack?.name || '未选择曲目'}
-                </h2>
-                {currentTrack && (
-                  <button
-                    onClick={onToggleFavorite}
-                    title={isFavorite ? '取消喜欢' : '加入我喜欢的'}
-                    className={`p-2 rounded-full transition-colors cursor-pointer shrink-0 ${
-                      isFavorite
-                        ? 'text-rose-400 bg-rose-500/15'
-                        : 'text-[#9e8d77] hover:text-rose-300 hover:bg-white/8'
-                    }`}
-                  >
-                    <Heart size={20} fill={isFavorite ? 'currentColor' : 'none'} />
-                  </button>
-                )}
-              </div>
-              <p className="text-base text-[#e0b25a] mt-1.5 truncate">
+              <h2 className="font-display text-2xl lg:text-3xl font-bold text-[var(--text-primary)] truncate">
+                {currentTrack?.name || '未选择曲目'}
+              </h2>
+              <p className="text-base text-[var(--accent-light)] mt-1.5 truncate">
                 {currentTrack?.artist || '等待播放'}
               </p>
               {currentTrack?.album && (
-                <p className="text-xs text-[#8f7e69] mt-1 truncate">
+                <p className="text-xs text-[var(--text-muted)] mt-1 truncate">
                   专辑 · {currentTrack.album}
                 </p>
               )}
             </div>
           </div>
 
-          {/* 右侧：丝滑滚屏 + 增强型逐字金丝扫色（无逐字标签时优雅整行柔亮） */}
+          {/* 右侧歌词区 */}
           <div
             ref={lyricsContainerRef}
             onWheel={pauseAutoScroll}
@@ -688,15 +692,15 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
             className="flex-1 w-full h-full overflow-y-auto px-2 md:px-6 custom-scrollbar-lyrics mask-linear-fade will-change-scroll"
           >
             {lyricsLoading ? (
-              <div className="h-full flex items-center justify-center text-[#9c8b76] text-base tracking-wider">
+              <div className="h-full flex items-center justify-center text-[var(--text-muted)] text-base tracking-wider">
                 正在读取歌词...
               </div>
             ) : parsedLyrics.lines.length === 0 ? (
               <div className="h-full flex flex-col items-center justify-center text-center gap-2">
-                <p className="font-display text-2xl text-[#f5efe6]/30 tracking-widest">
+                <p className="font-display text-2xl text-[var(--text-faint)] tracking-widest">
                   暂无歌词
                 </p>
-                <p className="text-xs text-[#8c7b66]/70">
+                <p className="text-xs text-[var(--text-muted)]">
                   支持音频内嵌歌词，或将同名 .lrc 歌词文件置于歌曲同目录
                 </p>
               </div>
@@ -704,7 +708,7 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
               <div className="py-[26vh] space-y-5">
                 {!parsedLyrics.synced && (
                   <div className="text-center mb-6">
-                    <span className="inline-block px-3 py-1 rounded-full text-[11px] bg-[#d49b38]/12 text-[#d8b36b] border border-[#d49b38]/20">
+                    <span className="inline-block px-3 py-1 rounded-full text-[11px] bg-[var(--accent-soft)] text-[var(--accent-bright)] border border-[var(--border-subtle)]">
                       纯文本歌词 · 无时间轴
                     </span>
                   </div>
@@ -723,6 +727,7 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
                     isPlaying={isPlaying}
                     currentTime={currentTime}
                     lyricOffsetMs={lyricOffsetMs}
+                    theme={theme}
                     onSelect={handleSelectLyric}
                   />
                 ))}
@@ -733,7 +738,7 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
 
         {/* 底部播控条 */}
         <footer className="mt-6 pt-4 shrink-0 space-y-5">
-          <div className="flex items-center gap-4 text-xs font-mono tabular-nums text-[#a6947e]">
+          <div className="flex items-center gap-4 text-xs font-mono tabular-nums text-[var(--text-muted)]">
             <span className="w-12 text-right">{formatTime(currentTime)}</span>
             <input
               type="range"
@@ -748,7 +753,7 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
               onMouseUp={onSeekEnd}
               onChange={(e) => onSeekChange(parseFloat(e.target.value))}
               style={{
-                background: `linear-gradient(to right, #e5b755 0%, #f4d382 ${progressPercent}%, rgba(244,211,130,0.16) ${progressPercent}%)`,
+                background: `linear-gradient(to right, var(--slider-fill-start) 0%, var(--slider-fill-end) ${progressPercent}%, var(--slider-track) ${progressPercent}%)`,
               }}
               className="flex-1 h-1.5 nanmu-slider disabled:opacity-40"
             />
@@ -757,11 +762,12 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
 
           <div className="flex items-center justify-center gap-10">
             <button
+              type="button"
               onClick={onCyclePlayMode}
               className={`p-2 rounded-xl transition-colors cursor-pointer ${
                 playMode === 'sequence'
-                  ? 'text-[#9c8b76] hover:text-[#f5efe6]'
-                  : 'text-[#f4d382] bg-[#d49b38]/14'
+                  ? 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  : 'text-[var(--accent-bright)] bg-[var(--accent-soft)]'
               }`}
             >
               {playMode === 'shuffle' ? (
@@ -774,13 +780,15 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
             </button>
 
             <button
+              type="button"
               onClick={onPrev}
-              className="p-2 text-[#d6c7b4] hover:text-[#fae4a5] transition-colors cursor-pointer"
+              className="p-2 text-[var(--text-secondary)] hover:text-[var(--accent-bright)] transition-colors cursor-pointer"
             >
               <SkipBack size={28} />
             </button>
 
             <button
+              type="button"
               onClick={onTogglePlay}
               className="w-16 h-16 rounded-full nanmu-gold-btn flex items-center justify-center active:scale-95 transition-transform cursor-pointer"
             >
@@ -792,22 +800,20 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
             </button>
 
             <button
+              type="button"
               onClick={onNext}
-              className="p-2 text-[#d6c7b4] hover:text-[#fae4a5] transition-colors cursor-pointer"
+              className="p-2 text-[var(--text-secondary)] hover:text-[var(--accent-bright)] transition-colors cursor-pointer"
             >
               <SkipForward size={28} />
             </button>
 
             <button
-              onClick={onToggleFavorite}
-              disabled={!currentTrack}
-              className={`p-2 rounded-xl transition-colors cursor-pointer disabled:opacity-35 ${
-                isFavorite
-                  ? 'text-rose-400 bg-rose-500/15'
-                  : 'text-[#9c8b76] hover:text-rose-300'
-              }`}
+              type="button"
+              onClick={onOpenQueue}
+              title="播放队列"
+              className="p-2 rounded-xl text-[var(--text-muted)] hover:text-[var(--accent-bright)] transition-colors cursor-pointer"
             >
-              <Heart size={20} fill={isFavorite ? 'currentColor' : 'none'} />
+              <ListMusic size={20} />
             </button>
           </div>
         </footer>

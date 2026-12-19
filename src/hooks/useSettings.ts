@@ -5,6 +5,7 @@ import {
   listenWaylandShortcutsUpdated,
   registerShortcut,
   setCloseToTray,
+  setWindowTheme,
   storeGet,
   storeSet,
   syncAutoStart,
@@ -17,6 +18,7 @@ import {
   type AppSettings,
   type ShortcutAction,
   type ShortcutEnvInfo,
+  type ThemeMode,
   type ToastMessage,
 } from '../types/music';
 import { normalizeLegacyShortcut } from '../utils/shortcuts';
@@ -166,6 +168,8 @@ export function useSettings({ actionsRef, notify }: UseSettingsOptions) {
       });
 
       const effective: AppSettings = {
+        theme: saved?.theme === 'light' ? 'light' : DEFAULT_SETTINGS.theme,
+        sidebarCollapsed: saved?.sidebarCollapsed ?? DEFAULT_SETTINGS.sidebarCollapsed,
         closeToTray: saved?.closeToTray ?? DEFAULT_SETTINGS.closeToTray,
         autoStart: saved?.autoStart ?? DEFAULT_SETTINGS.autoStart,
         showLyricTimestamps: saved?.showLyricTimestamps ?? DEFAULT_SETTINGS.showLyricTimestamps,
@@ -174,10 +178,16 @@ export function useSettings({ actionsRef, notify }: UseSettingsOptions) {
           typeof saved?.lyricOffsetMs === 'number' && Number.isFinite(saved.lyricOffsetMs)
             ? Math.max(-2000, Math.min(2000, Math.round(saved.lyricOffsetMs)))
             : DEFAULT_SETTINGS.lyricOffsetMs,
+        fadeDurationMs:
+          typeof saved?.fadeDurationMs === 'number' && Number.isFinite(saved.fadeDurationMs)
+            ? Math.max(0, Math.min(2000, Math.round(saved.fadeDurationMs)))
+            : DEFAULT_SETTINGS.fadeDurationMs,
         shortcuts: mergedShortcuts,
       };
 
+      document.documentElement.dataset.theme = effective.theme;
       setSettings(effective);
+      await setWindowTheme(effective.theme);
       await setCloseToTray(effective.closeToTray);
       await rebindShortcuts(effective, env.isWayland);
     };
@@ -190,10 +200,17 @@ export function useSettings({ actionsRef, notify }: UseSettingsOptions) {
   }, [rebindShortcuts]);
 
   const applySettings = useCallback(
-    async (next: AppSettings, options?: { syncStartup?: boolean; rebind?: boolean }) => {
+    async (next: AppSettings, options?: { syncStartup?: boolean; rebind?: boolean; syncTheme?: boolean }) => {
+      if (options?.syncTheme) {
+        document.documentElement.dataset.theme = next.theme;
+      }
       setSettings(next);
       await storeSet(KEY_CONFIG, next);
       await setCloseToTray(next.closeToTray);
+
+      if (options?.syncTheme) {
+        await setWindowTheme(next.theme);
+      }
 
       if (options?.syncStartup) {
         await syncAutoStart(next.autoStart);
@@ -208,6 +225,30 @@ export function useSettings({ actionsRef, notify }: UseSettingsOptions) {
       }
     },
     [notify, rebindShortcuts, shortcutEnv.isWayland],
+  );
+
+  const setTheme = useCallback(
+    async (theme: ThemeMode) => {
+      await applySettings({ ...settings, theme }, { syncTheme: true });
+    },
+    [applySettings, settings],
+  );
+
+  const toggleTheme = useCallback(async () => {
+    const nextTheme: ThemeMode = settings.theme === 'dark' ? 'light' : 'dark';
+    await applySettings({ ...settings, theme: nextTheme }, { syncTheme: true });
+  }, [applySettings, settings]);
+
+  const toggleSidebarCollapsed = useCallback(async () => {
+    await applySettings({ ...settings, sidebarCollapsed: !settings.sidebarCollapsed });
+  }, [applySettings, settings]);
+
+  const setFadeDurationMs = useCallback(
+    async (nextMs: number) => {
+      const clamped = Math.max(0, Math.min(2000, Math.round(nextMs)));
+      await applySettings({ ...settings, fadeDurationMs: clamped });
+    },
+    [applySettings, settings],
   );
 
   const toggleCloseToTray = useCallback(async () => {
@@ -291,6 +332,10 @@ export function useSettings({ actionsRef, notify }: UseSettingsOptions) {
     shortcutEnv,
     shortcutErrors,
     triggerAction,
+    setTheme,
+    toggleTheme,
+    toggleSidebarCollapsed,
+    setFadeDurationMs,
     toggleCloseToTray,
     toggleAutoStart,
     toggleShowLyricTimestamps,

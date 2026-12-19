@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AboutView } from './components/AboutView';
 import { LibraryView } from './components/LibraryView';
 import { LyricDetailView } from './components/LyricDetailView';
 import { PlayerBar } from './components/PlayerBar';
 import { QueueDrawer } from './components/QueueDrawer';
-import { SettingsModal } from './components/SettingsModal';
+import { SettingsView } from './components/SettingsView';
 import { Sidebar } from './components/Sidebar';
 import { Toast } from './components/Toast';
+import { TopBar } from './components/TopBar';
 import { useAudioPlayer } from './hooks/useAudioPlayer';
 import { useLibrary } from './hooks/useLibrary';
 import { useSettings } from './hooks/useSettings';
@@ -20,7 +22,6 @@ const App: React.FC = () => {
   const [sortKey, setSortKey] = useState<SortKey>('default');
   const [layoutMode, setLayoutMode] = useState<LayoutMode>('grid');
   const [isDetailOpen, setIsDetailOpen] = useState(false);
-  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isQueueOpen, setIsQueueOpen] = useState(false);
   const [isRecordingShortcut, setIsRecordingShortcut] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
@@ -39,15 +40,27 @@ const App: React.FC = () => {
   }, []);
 
   const library = useLibrary({ notify });
+  const playerActionsProxy = useRef({
+    togglePlay: () => {},
+    handleNext: () => {},
+    handlePrev: () => {},
+    stepVolume: (_delta: number) => {},
+  });
+  const settingsMgr = useSettings({
+    actionsRef: playerActionsProxy,
+    notify,
+  });
   const player = useAudioPlayer({
     libraryTracks: library.tracks,
     hydrated: library.hydrated,
+    lyricOffsetMs: settingsMgr.settings.lyricOffsetMs,
+    fadeDurationMs: settingsMgr.settings.fadeDurationMs,
     notify,
   });
-  const settingsMgr = useSettings({
-    actionsRef: player.actionsRef,
-    notify,
-  });
+
+  useEffect(() => {
+    playerActionsProxy.current = player.actionsRef.current;
+  }, [player.actionsRef, player.togglePlay, player.handleNext, player.handlePrev, player.stepVolume]);
 
   const artistCount = useMemo(
     () => new Set(library.tracks.map((t) => t.artist)).size,
@@ -68,9 +81,43 @@ const App: React.FC = () => {
     [player.parsedLyrics, player.currentTime, settingsMgr.settings.lyricOffsetMs],
   );
 
-  const handleSelectView = useCallback((view: NavView) => {
-    setActiveView(view);
-    setSelectedGroup(null);
+  const handleSelectView = useCallback(
+    (view: NavView) => {
+      setActiveView(view);
+      setSelectedGroup(null);
+      if (view === 'settings' || view === 'about') {
+        void library.refreshCacheStats();
+      }
+    },
+    [library],
+  );
+
+  const handleGlobalSearchChange = useCallback(
+    (q: string) => {
+      setSearchQuery(q);
+      if (q.trim() && (activeView === 'settings' || activeView === 'about')) {
+        setActiveView('all');
+        setSelectedGroup(null);
+      }
+    },
+    [activeView],
+  );
+
+  // Release sticky focus on mouse-clicked buttons / range sliders so subsequent Space or
+  // shortcut keypresses never trigger WebKitGTK's lingering focus ring on toolbar controls.
+  useEffect(() => {
+    const onPointerUp = (e: PointerEvent) => {
+      if (e.pointerType !== 'mouse') return;
+      const target = e.target as HTMLElement | null;
+      const control = target?.closest('button, [role="button"], [role="switch"], input[type="range"]') as
+        | HTMLElement
+        | null;
+      if (control) {
+        window.requestAnimationFrame(() => control.blur());
+      }
+    };
+    window.addEventListener('pointerup', onPointerUp, { passive: true });
+    return () => window.removeEventListener('pointerup', onPointerUp);
   }, []);
 
   // Local window keyboard convenience: Space play/pause, Ctrl+F focus search, Esc close overlays
@@ -79,9 +126,7 @@ const App: React.FC = () => {
       if (isRecordingShortcut) return;
 
       if (e.key === 'Escape') {
-        if (isSettingsOpen) {
-          setIsSettingsOpen(false);
-        } else if (isQueueOpen) {
+        if (isQueueOpen) {
           setIsQueueOpen(false);
         } else if (isDetailOpen) {
           setIsDetailOpen(false);
@@ -108,12 +153,16 @@ const App: React.FC = () => {
 
       if (e.code === 'Space') {
         e.preventDefault();
+        if (
+          document.activeElement instanceof HTMLElement &&
+          document.activeElement !== document.body
+        ) {
+          document.activeElement.blur();
+        }
         player.togglePlay();
         return;
       }
 
-      // Match configured shortcuts when window is focused (works immediately on all OSes
-      // including Wayland before Portal authorization, deduplicated with OS global shortcuts)
       const recorded = keyboardEventToShortcut(e);
       if (recorded?.accelerator) {
         const matched = (
@@ -128,14 +177,10 @@ const App: React.FC = () => {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isDetailOpen, isQueueOpen, isRecordingShortcut, isSettingsOpen, player, settingsMgr]);
-
-  const isCurrentFavorite = Boolean(
-    player.currentTrack && library.favoriteSet.has(player.currentTrack.id),
-  );
+  }, [isDetailOpen, isQueueOpen, isRecordingShortcut, player, settingsMgr]);
 
   return (
-    <div className="h-screen w-screen nanmu-canvas text-[#f5efe6] overflow-hidden flex relative">
+    <div className="h-screen w-screen nanmu-canvas text-[var(--text-primary)] overflow-hidden flex relative">
       <audio
         ref={player.audioRef}
         onPlay={player.audioHandlers.onPlay}
@@ -145,48 +190,84 @@ const App: React.FC = () => {
         onTimeUpdate={player.audioHandlers.onTimeUpdate}
       />
 
-      {/* 左侧边栏 */}
+      {/* 左侧可折叠导航栏 */}
       <Sidebar
         activeView={activeView}
+        collapsed={settingsMgr.settings.sidebarCollapsed}
+        onToggleCollapse={() => void settingsMgr.toggleSidebarCollapsed()}
         onSelectView={handleSelectView}
         totalTracks={library.tracks.length}
-        favoriteCount={library.favorites.length}
         artistCount={artistCount}
         albumCount={albumCount}
         folderCount={library.libraryDirs.length}
         isScanning={library.isScanning}
         onRescan={() => void library.rescanLibrary()}
-        onOpenSettings={() => {
-          void library.refreshCacheStats();
-          setIsSettingsOpen(true);
-        }}
       />
 
-      {/* 右侧主区 + 底部黑金播控坞 */}
+      {/* 右侧：全局顶栏 + 主页面视图 + 底部播控坞 */}
       <main className="flex-1 flex flex-col min-w-0 min-h-0 relative">
-        <LibraryView
-          tracks={library.tracks}
-          activeView={activeView}
-          selectedGroup={selectedGroup}
-          onSelectGroup={setSelectedGroup}
+        <TopBar
           searchQuery={searchQuery}
-          onSearchChange={setSearchQuery}
+          onSearchChange={handleGlobalSearchChange}
           searchInputRef={searchInputRef}
-          sortKey={sortKey}
-          onSortChange={setSortKey}
-          layoutMode={layoutMode}
-          onLayoutChange={setLayoutMode}
-          favoriteSet={library.favoriteSet}
-          currentTrackId={player.currentTrackId}
-          isPlaying={player.isPlaying}
+          theme={settingsMgr.settings.theme}
+          onToggleTheme={() => void settingsMgr.toggleTheme()}
+          hasTracks={library.tracks.length > 0}
           isScanning={library.isScanning}
-          onPlayTrack={player.playTrack}
-          onEnqueueNext={player.enqueueNext}
-          onToggleFavorite={library.toggleFavorite}
-          onImportDirectory={() => void library.importDirectory()}
           onRescan={() => void library.rescanLibrary()}
-          onLoadPreviewDemo={library.loadPreviewDemo}
+          onImportDirectory={() => void library.importDirectory()}
         />
+
+        {activeView === 'settings' ? (
+          <SettingsView
+            settings={settingsMgr.settings}
+            shortcutEnv={settingsMgr.shortcutEnv}
+            shortcutErrors={settingsMgr.shortcutErrors}
+            libraryDirs={library.libraryDirs}
+            isScanning={library.isScanning}
+            cacheStats={library.cacheStats}
+            onSelectTheme={(t) => void settingsMgr.setTheme(t)}
+            onToggleSidebarCollapsed={() => void settingsMgr.toggleSidebarCollapsed()}
+            onToggleCloseToTray={() => void settingsMgr.toggleCloseToTray()}
+            onToggleAutoStart={() => void settingsMgr.toggleAutoStart()}
+            onChangeFadeDurationMs={(ms) => void settingsMgr.setFadeDurationMs(ms)}
+            onToggleShowLyricTimestamps={() => void settingsMgr.toggleShowLyricTimestamps()}
+            onToggleShowLyricTranslation={() => void settingsMgr.toggleShowLyricTranslation()}
+            onChangeLyricOffsetMs={(ms) => void settingsMgr.setLyricOffsetMs(ms)}
+            onUpdateShortcut={settingsMgr.updateShortcut}
+            onResetShortcuts={settingsMgr.resetShortcuts}
+            onOpenWaylandShortcutConfig={settingsMgr.openWaylandShortcutConfig}
+            onImportDirectory={() => void library.importDirectory()}
+            onRemoveDirectory={(dir) => void library.removeDirectory(dir)}
+            onRescanLibrary={() => void library.rescanLibrary()}
+            onClearCoverCache={() => void library.handleClearCoverCache()}
+            onRecordingChange={setIsRecordingShortcut}
+          />
+        ) : activeView === 'about' ? (
+          <AboutView
+            trackCount={library.tracks.length}
+            folderCount={library.libraryDirs.length}
+            cacheStats={library.cacheStats}
+          />
+        ) : (
+          <LibraryView
+            tracks={library.tracks}
+            activeView={activeView}
+            selectedGroup={selectedGroup}
+            onSelectGroup={setSelectedGroup}
+            searchQuery={searchQuery}
+            sortKey={sortKey}
+            onSortChange={setSortKey}
+            layoutMode={layoutMode}
+            onLayoutChange={setLayoutMode}
+            currentTrackId={player.currentTrackId}
+            isPlaying={player.isPlaying}
+            onPlayTrack={player.playTrack}
+            onEnqueueNext={player.enqueueNext}
+            onImportDirectory={() => void library.importDirectory()}
+            onLoadPreviewDemo={library.loadPreviewDemo}
+          />
+        )}
 
         <PlayerBar
           currentTrack={player.currentTrack}
@@ -197,7 +278,6 @@ const App: React.FC = () => {
           progressPercent={player.progressPercent}
           volume={player.volume}
           muted={player.muted}
-          isFavorite={isCurrentFavorite}
           queueCount={player.queue.length}
           onTogglePlay={player.togglePlay}
           onPrev={player.handlePrev}
@@ -211,13 +291,9 @@ const App: React.FC = () => {
           onSeekEnd={() => player.setIsDragging(false)}
           onVolumeChange={player.updateVolume}
           onToggleMute={player.toggleMute}
-          onToggleFavorite={() => {
-            if (player.currentTrack) {
-              library.toggleFavorite(player.currentTrack.id);
-            }
-          }}
           onOpenDetail={() => setIsDetailOpen(true)}
           onOpenQueue={() => setIsQueueOpen(true)}
+          onNotify={notify}
         />
       </main>
 
@@ -232,7 +308,7 @@ const App: React.FC = () => {
         currentTime={player.currentTime}
         duration={player.duration}
         progressPercent={player.progressPercent}
-        isFavorite={isCurrentFavorite}
+        theme={settingsMgr.settings.theme}
         showLyricTimestamps={settingsMgr.settings.showLyricTimestamps}
         showLyricTranslation={settingsMgr.settings.showLyricTranslation}
         onToggleLyricTranslation={() => void settingsMgr.toggleShowLyricTranslation()}
@@ -257,11 +333,6 @@ const App: React.FC = () => {
             player.togglePlay();
           }
         }}
-        onToggleFavorite={() => {
-          if (player.currentTrack) {
-            library.toggleFavorite(player.currentTrack.id);
-          }
-        }}
         onOpenQueue={() => setIsQueueOpen(true)}
       />
 
@@ -275,31 +346,6 @@ const App: React.FC = () => {
         onPlayTrack={(track) => player.playTrack(track)}
         onRemoveTrack={player.removeFromQueue}
         onResetQueue={player.resetQueueToLibrary}
-      />
-
-      {/* 设置弹窗 */}
-      <SettingsModal
-        isOpen={isSettingsOpen}
-        onClose={() => setIsSettingsOpen(false)}
-        settings={settingsMgr.settings}
-        shortcutEnv={settingsMgr.shortcutEnv}
-        shortcutErrors={settingsMgr.shortcutErrors}
-        libraryDirs={library.libraryDirs}
-        isScanning={library.isScanning}
-        cacheStats={library.cacheStats}
-        onToggleCloseToTray={() => void settingsMgr.toggleCloseToTray()}
-        onToggleAutoStart={() => void settingsMgr.toggleAutoStart()}
-        onToggleShowLyricTimestamps={() => void settingsMgr.toggleShowLyricTimestamps()}
-        onToggleShowLyricTranslation={() => void settingsMgr.toggleShowLyricTranslation()}
-        onChangeLyricOffsetMs={(ms) => void settingsMgr.setLyricOffsetMs(ms)}
-        onUpdateShortcut={settingsMgr.updateShortcut}
-        onResetShortcuts={settingsMgr.resetShortcuts}
-        onOpenWaylandShortcutConfig={settingsMgr.openWaylandShortcutConfig}
-        onImportDirectory={() => void library.importDirectory()}
-        onRemoveDirectory={(dir) => void library.removeDirectory(dir)}
-        onRescanLibrary={() => void library.rescanLibrary()}
-        onClearCoverCache={() => void library.handleClearCoverCache()}
-        onRecordingChange={setIsRecordingShortcut}
       />
 
       {/* 轻提示 */}

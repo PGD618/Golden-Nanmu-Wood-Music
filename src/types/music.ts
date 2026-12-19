@@ -2,11 +2,13 @@ export type PlayMode = 'sequence' | 'shuffle' | 'loop';
 
 export type ShortcutAction = 'playPause' | 'next' | 'prev' | 'volUp' | 'volDown';
 
-export type NavView = 'all' | 'favorites' | 'artists' | 'albums';
+export type NavView = 'all' | 'artists' | 'albums' | 'settings' | 'about';
 
 export type LayoutMode = 'grid' | 'list';
 
-export type SortKey = 'default' | 'name' | 'artist' | 'album' | 'duration' | 'favorites';
+export type SortKey = 'default' | 'name' | 'artist' | 'album' | 'duration';
+
+export type ThemeMode = 'dark' | 'light';
 
 export interface Track {
   id: string;
@@ -18,6 +20,11 @@ export interface Track {
   coverPath?: string | null;
   hasLyrics: boolean;
   format: string;
+  sampleRate?: number | null;
+  bitDepth?: number | null;
+  bitrate?: number | null;
+  channels?: number | null;
+  fileSize?: number | null;
   /** Optional inline audio data URL or demo lyrics used only in browser preview mode */
   previewAudioUrl?: string;
   previewLyrics?: string;
@@ -51,6 +58,8 @@ export interface ShortcutEnvInfo {
 }
 
 export interface AppSettings {
+  theme: ThemeMode;
+  sidebarCollapsed: boolean;
   closeToTray: boolean;
   autoStart: boolean;
   showLyricTimestamps: boolean;
@@ -58,6 +67,8 @@ export interface AppSettings {
   showLyricTranslation: boolean;
   /** Global lyric clock offset in milliseconds (+ advances lyrics earlier, - delays) */
   lyricOffsetMs: number;
+  /** Audio fade-in / fade-out duration in ms (0 disables fade) */
+  fadeDurationMs: number;
   shortcuts: ShortcutMap;
 }
 
@@ -75,6 +86,15 @@ export interface ToastMessage {
   tone?: 'info' | 'success' | 'warning' | 'error';
 }
 
+export interface ReleaseUpdateInfo {
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseUrl: string;
+  publishedAt?: string;
+}
+
+export const APP_VERSION = '0.3.0';
+
 export const DEFAULT_SHORTCUTS: ShortcutMap = {
   playPause: 'Alt+P',
   next: 'Alt+Right',
@@ -84,10 +104,13 @@ export const DEFAULT_SHORTCUTS: ShortcutMap = {
 };
 
 export const DEFAULT_SETTINGS: AppSettings = {
+  theme: 'dark',
+  sidebarCollapsed: false,
   closeToTray: true,
   autoStart: false,
   showLyricTimestamps: false,
   showLyricTranslation: true,
   lyricOffsetMs: 0,
+  fadeDurationMs: 250,
   shortcuts: { ...DEFAULT_SHORTCUTS },
 };

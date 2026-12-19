@@ -15,6 +15,7 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Manager, State,
 };
+use tauri_plugin_opener::OpenerExt;
 use wayland_shortcuts::{ShortcutEnvInfo, WaylandShortcutState};
 
 struct AppConfig {
@@ -81,6 +82,43 @@ fn set_close_to_tray(state: State<'_, AppConfig>, enabled: bool) {
 #[tauri::command]
 fn exit_app(app_handle: AppHandle) {
     app_handle.exit(0);
+}
+
+#[tauri::command]
+fn reveal_in_file_manager(app_handle: AppHandle, path: String) -> Result<(), String> {
+    app_handle
+        .opener()
+        .reveal_item_in_dir(&path)
+        .map_err(|e| format!("无法在文件管理器中定位该文件: {}", e))
+}
+
+#[tauri::command]
+fn set_window_theme(app_handle: AppHandle, theme: String) {
+    let is_light = theme == "light";
+    if let Some(window) = app_handle.get_webview_window("main") {
+        let tauri_theme = if is_light {
+            tauri::Theme::Light
+        } else {
+            tauri::Theme::Dark
+        };
+        let _ = window.set_theme(Some(tauri_theme));
+
+        #[cfg(target_os = "linux")]
+        {
+            use gtk::prelude::*;
+            let win_clone = window.clone();
+            let _ = window.run_on_main_thread(move || {
+                if let Ok(gtk_win) = win_clone.gtk_window() {
+                    let ctx = gtk_win.style_context();
+                    if is_light {
+                        ctx.add_class("nanmu-theme-light");
+                    } else {
+                        ctx.remove_class("nanmu-theme-light");
+                    }
+                }
+            });
+        }
+    }
 }
 
 #[tauri::command]
@@ -214,6 +252,34 @@ fn patch_linux_gtk_window(window: &tauri::WebviewWindow) {
             color: #fae4a5;
             background-color: rgba(212, 155, 56, 0.16);
         }
+        window.nanmu-main-window.nanmu-theme-light,
+        window.nanmu-main-window.nanmu-theme-light.background {
+            background-color: #f6f0e4;
+        }
+        window.nanmu-main-window.nanmu-theme-light headerbar,
+        window.nanmu-main-window.nanmu-theme-light .titlebar {
+            background-image: none;
+            background-color: #efe7d8;
+            color: #2c2016;
+            border-bottom: 1px solid rgba(176, 122, 34, 0.18);
+            box-shadow: none;
+        }
+        window.nanmu-main-window.nanmu-theme-light headerbar:backdrop,
+        window.nanmu-main-window.nanmu-theme-light .titlebar:backdrop {
+            background-color: #ebe2d2;
+            color: #7c6751;
+        }
+        window.nanmu-main-window.nanmu-theme-light headerbar .title {
+            font-weight: 600;
+            color: #2c2016;
+        }
+        window.nanmu-main-window.nanmu-theme-light headerbar button.titlebutton {
+            color: #5c4836;
+        }
+        window.nanmu-main-window.nanmu-theme-light headerbar button.titlebutton:hover {
+            color: #9e6612;
+            background-color: rgba(184, 125, 30, 0.14);
+        }
     "#;
 
     let provider = gtk::CssProvider::new();
@@ -344,7 +410,9 @@ pub fn run() {
             get_cover_cache_stats,
             clear_cover_cache,
             set_close_to_tray,
-            exit_app
+            exit_app,
+            reveal_in_file_manager,
+            set_window_theme
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

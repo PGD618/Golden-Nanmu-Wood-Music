@@ -43,16 +43,16 @@
 
 ## Features
 
-- **🪵 Warm Golden Nanmu Aesthetics & Butter-Smooth UI**
-  - Deep obsidian sandalwood palette paired with amber-gold highlights; ambient lyrics backdrop is pre-blurred once per track on an offscreen `48×48` Canvas rather than live full-screen CSS filters;
-  - Zero heavy `backdrop-blur` layers and `content-visibility: auto` on library grids for crisp resizing and scrolling across large local collections.
+- **🪵 Dual Theme Aesthetics ("Obsidian Gold" ↔ "Warm Xuan Paper") & Smooth Performance**
+  - Instant switching between dark obsidian-gold and warm xuan-paper light themes (synced with native Linux GTK headerbars), paired with an offscreen `48×48` Canvas pre-blurred lyrics backdrop;
+  - Collapsible sidebar, global topbar search (`Ctrl+F`), dedicated full-page Settings & minimal About view (with one-click update check), zero heavy `backdrop-blur`, and `content-visibility: auto`.
 - **✨ 60fps Enhanced LRC Word-by-Word Lyrics Engine**
   - Full support for `<mm:ss.xx>` / `<mm:ss.xxx>` word anchors, explicit closing `<t_end>` tags, mid-line breath-pause spacing, and graceful whole-line fallback for standard LRC & credit lines;
   - Zero-React-rerender DOM karaoke sweep with 60fps line switching for razor-sharp first-word onset;
   - Automatic bilingual line merging (`<= 50ms`), one-click **translation toggle (`译`)**, and **global `±ms` lyric clock offset calibration** for Bluetooth headphones, external DACs, or Linux PipeWire latency.
-- **🎵 Native Lossless Streaming (Embedded Local HTTP/1.1 Range Server)**
-  - Embedded Rust media server bound exclusively to `127.0.0.1` on an ephemeral port with per-launch random token authentication and directory allowlisting;
-  - Full `206 Partial Content` / `Accept-Ranges: bytes` chunked streaming enables instant seeking on 24-bit FLAC and WAV files across every WebView engine.
+- **🎵 Native Lossless Streaming, Real Audio Specs & Smooth Fade**
+  - Embedded Rust HTTP/1.1 Range server bound exclusively to `127.0.0.1` with per-launch token authentication and directory allowlisting for instant seeking on 24-bit FLAC/WAV;
+  - Extracts real sample rate, bit depth, bitrate, channels, and file size into a bottom-bar `Hi-Res` / `FLAC` specs popover (with reveal-in-file-manager), plus configurable cosine fade-in / fade-out transitions.
 - **📂 Recursive Multi-Folder Library & SHA-256 Cover Cache**
   - Persistently manages multiple music directories with async `walkdir` + `spawn_blocking` recursive scanning and `lofty` metadata extraction;
   - Embedded artwork is content-hashed (SHA-256) and deduplicated on disk with `cover.jpg` / `folder.png` fallback.
@@ -171,8 +171,8 @@ pnpm tauri build             # Build native installer for current platform
 - [x] Multi-folder recursive scanning, SHA-256 cover cache & embedded HTTP/1.1 Range lossless streaming
 - [x] 60fps Enhanced LRC word-by-word karaoke sweep, bilingual toggle & global `±ms` offset calibration
 - [x] Automated Windows / Linux (X11 & Wayland) / macOS release builds & changelog generation
-- [ ] Clean ASCII installer filenames on Windows/macOS & in-app update checker
-- [ ] Custom playlists & M3U8 import/export
+- [x] Dual Dark/Light themes, dedicated Settings/About pages, real Hi-Res audio specs card & smooth fade-in/out
+- [ ] Local home dashboard, listening statistics & NAS library workflow
 - [ ] Floating desktop lyrics & audio spectrum visualizer
 - [ ] Package manager submissions (AUR, Homebrew Cask, Scoop, Winget)
 
