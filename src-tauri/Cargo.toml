@@ -2,7 +2,9 @@
 name = "golden-nanmu-wood-music"
 version = "0.2.4"
 description = "金丝楠音乐 - 本地无损音乐播放器"
-authors = ["Golden-Nanmu-Wood-Music Contributors"]
+authors = ["PGD618", "Golden-Nanmu-Wood-Music Contributors"]
+license = "MIT"
+repository = "https://github.com/PGD618/Golden-Nanmu-Wood-Music"
 edition = "2021"
 
 [lib]

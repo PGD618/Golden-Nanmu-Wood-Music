@@ -1,0 +1,28 @@
+name: ✨ 功能建议 (Feature Request)
+description: 提出新功能构想、视觉优化或格式适配建议
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 使用场景或痛点 (Problem / Use Case)
+      description: 描述你希望解决的问题或常见听歌场景
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: 期望的实现方式 (Proposed Solution)
+      description: 描述你期望的交互、入口或行为
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: 参考案例或补充说明（选填）
+      description: 可贴上参考截图、音频/歌词规范链接等
+    validations:
+      required: false

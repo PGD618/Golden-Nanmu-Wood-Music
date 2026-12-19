@@ -2,10 +2,33 @@
   "name": "golden-nanmu-wood-music",
   "private": true,
   "version": "0.2.4",
+  "description": "金丝楠音乐 · 基于 Tauri v2 + Rust 的跨平台本地无损音乐播放器 / Cross-platform local lossless music player built with Tauri v2 & Rust",
+  "license": "MIT",
+  "author": "PGD618",
+  "homepage": "https://github.com/PGD618/Golden-Nanmu-Wood-Music#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/PGD618/Golden-Nanmu-Wood-Music.git"
+  },
+  "bugs": {
+    "url": "https://github.com/PGD618/Golden-Nanmu-Wood-Music/issues"
+  },
+  "keywords": [
+    "music-player",
+    "lossless-audio",
+    "flac",
+    "lyrics",
+    "karaoke",
+    "tauri",
+    "rust",
+    "react",
+    "desktop-app"
+  ],
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "test": "node --test tests/*.test.mts",
     "preview": "vite preview",
     "tauri": "tauri"
   },

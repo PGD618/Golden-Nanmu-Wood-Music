@@ -1,0 +1,70 @@
+name: 🐛 问题反馈 (Bug Report)
+description: 反馈程序崩溃、播放异常、歌词错位、快捷键或界面渲染问题
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢你反馈问题！请尽可能完整填写环境信息，这能帮助我们更快定位与修复。
+
+  - type: input
+    id: version
+    attributes:
+      label: 应用版本 (App Version)
+      description: 可在「软件设置」弹窗底部查看，例如 v0.2.4
+      placeholder: v0.2.4
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: 操作系统与桌面环境 (OS / Desktop Session)
+      options:
+        - Windows 11 (x64)
+        - Windows 10 (x64)
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Linux (Wayland / GNOME)
+        - Linux (Wayland / KDE / Hyprland / Sway)
+        - Linux (X11)
+        - 其他 (请在下方补充)
+    validations:
+      required: true
+
+  - type: input
+    id: distro_or_format
+    attributes:
+      label: 系统发行版 / 音频或歌词格式（选填）
+      description: 如 Ubuntu 24.04 + 24-bit FLAC + 外挂增强型逐字 .lrc
+      placeholder: Ubuntu 24.04 / FLAC / Enhanced LRC
+    validations:
+      required: false
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述 (What happened?)
+      description: 清晰描述实际现象与预期表现
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤 (Steps to reproduce)
+      placeholder: |
+        1. 打开曲库并播放某首歌曲...
+        2. 切换到全屏歌词页...
+        3. 出现...
+    validations:
+      required: true
+
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 截图、录屏或控制台日志（选填）
+      description: 可直接粘贴截图，或提供复现用的最小 .lrc 片段
+    validations:
+      required: false
