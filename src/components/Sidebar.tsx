@@ -49,7 +49,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   ];
 
   return (
-    <aside className="w-60 shrink-0 h-full flex flex-col border-r border-[#d49b38]/12 bg-[#110c09]/80 backdrop-blur-2xl px-4 py-6">
+    <aside className="w-60 shrink-0 h-full flex flex-col border-r border-[#d49b38]/12 bg-[#110c09]/95 px-4 py-6">
       {/* 品牌徽标 */}
       <div className="flex items-center gap-3 px-2 mb-8 group cursor-default">
         <div className="w-11 h-11 rounded-2xl overflow-hidden ring-1 ring-[#f4d382]/35 shadow-[0_8px_24px_rgba(212,155,56,0.22)] transition-transform duration-300 group-hover:scale-105 bg-[#152e1d]">
@@ -76,7 +76,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <button
               key={item.id}
               onClick={() => onSelectView(item.id)}
-              className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm transition-all cursor-pointer ${
+              className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm transition-colors cursor-pointer ${
                 active
                   ? 'bg-gradient-to-r from-[#d49b38]/22 via-[#d49b38]/10 to-transparent text-[#fae4a5] border border-[#d49b38]/30 shadow-[inset_0_1px_0_rgba(244,211,130,0.14)] font-medium'
                   : 'text-[#b8a894]/80 hover:text-[#f5efe6] hover:bg-[#d49b38]/8 border border-transparent'
@@ -119,11 +119,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         <button
           onClick={onOpenSettings}
-          className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm text-[#b8a894] hover:text-[#fae4a5] hover:bg-[#d49b38]/10 border border-transparent hover:border-[#d49b38]/20 transition-all group cursor-pointer"
+          className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm text-[#b8a894] hover:text-[#fae4a5] hover:bg-[#d49b38]/10 border border-transparent hover:border-[#d49b38]/20 transition-colors group cursor-pointer"
         >
           <Settings
             size={17}
-            className="text-[#9e8970] group-hover:text-[#f4d382] group-hover:rotate-45 transition-all duration-500"
+            className="text-[#9e8970] group-hover:text-[#f4d382] group-hover:rotate-45 transition-transform duration-500"
           />
           <span>软件设置</span>
         </button>

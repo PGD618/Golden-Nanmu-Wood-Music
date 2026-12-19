@@ -276,7 +276,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}
               placeholder="搜索曲名、歌手、专辑..."
-              className="w-52 md:w-64 pl-9 pr-8 py-2 rounded-full text-xs bg-[#17110c]/90 border border-[#d49b38]/18 text-[#f5efe6] placeholder:text-[#756757] focus:outline-none focus:border-[#d49b38]/55 focus:ring-2 focus:ring-[#d49b38]/15 transition-all"
+              className="w-52 md:w-64 pl-9 pr-8 py-2 rounded-full text-xs bg-[#17110c]/95 border border-[#d49b38]/18 text-[#f5efe6] placeholder:text-[#756757] focus:outline-none focus:border-[#d49b38]/55 focus:ring-2 focus:ring-[#d49b38]/15 transition-colors"
             />
             {searchQuery && (
               <button
@@ -297,7 +297,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   aria-haspopup="listbox"
                   aria-expanded={isSortMenuOpen}
                   onClick={() => setIsSortMenuOpen((prev) => !prev)}
-                  className={`flex items-center gap-2 pl-3.5 pr-3 py-2 rounded-full text-xs bg-[#17110c]/90 border transition-all cursor-pointer ${
+                  className={`flex items-center gap-2 pl-3.5 pr-3 py-2 rounded-full text-xs bg-[#17110c]/95 border transition-colors cursor-pointer ${
                     isSortMenuOpen
                       ? 'border-[#d49b38]/60 text-[#fae4a5] ring-2 ring-[#d49b38]/15'
                       : 'border-[#d49b38]/18 text-[#d8cab8] hover:border-[#d49b38]/40 hover:text-[#fae4a5]'
@@ -316,7 +316,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 {isSortMenuOpen && (
                   <div
                     role="listbox"
-                    className="absolute right-0 mt-2 w-40 p-1.5 rounded-2xl nanmu-panel backdrop-blur-2xl z-50 border border-[#d49b38]/28 shadow-[0_18px_42px_rgba(0,0,0,0.75)]"
+                    className="absolute right-0 mt-2 w-40 p-1.5 rounded-2xl nanmu-panel z-50 border border-[#d49b38]/28 shadow-[0_18px_42px_rgba(0,0,0,0.8)]"
                   >
                     {(Object.keys(SORT_LABELS) as SortKey[]).map((key) => {
                       const selected = sortKey === key;
@@ -330,7 +330,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                             onSortChange(key);
                             setIsSortMenuOpen(false);
                           }}
-                          className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs transition-all cursor-pointer ${
+                          className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs transition-colors cursor-pointer ${
                             selected
                               ? 'bg-[#d49b38]/20 text-[#fae4a5] font-semibold'
                               : 'text-[#cbbca9] hover:bg-[#d49b38]/10 hover:text-[#f5efe6]'
@@ -387,7 +387,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           {/* 导入目录按钮 */}
           <button
             onClick={onImportDirectory}
-            className="flex items-center gap-2 px-4 py-2 rounded-full nanmu-gold-btn text-xs font-bold active:scale-95 transition-all cursor-pointer"
+            className="flex items-center gap-2 px-4 py-2 rounded-full nanmu-gold-btn text-xs font-bold active:scale-95 transition-transform cursor-pointer"
           >
             <FolderOpen size={14} />
             <span>导入文件夹</span>
@@ -401,7 +401,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           /* 空状态：金丝楠礼遇引导页 */
           <div className="h-full min-h-[380px] flex flex-col items-center justify-center text-center px-6">
             <div className="relative mb-6">
-              <div className="absolute -inset-6 rounded-full bg-[#d49b38]/14 blur-2xl" />
+              <div
+                className="absolute -inset-8 rounded-full pointer-events-none"
+                style={{
+                  background: 'radial-gradient(circle, rgba(212,155,56,0.2) 0%, transparent 70%)',
+                }}
+              />
               <div className="relative w-24 h-24 rounded-3xl overflow-hidden ring-1 ring-[#f4d382]/35 shadow-2xl bg-[#152e1d]">
                 <img src={logo} alt="金丝楠音乐" className="w-full h-full object-cover" />
               </div>
@@ -445,7 +450,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   <div
                     key={group.name}
                     onClick={() => onSelectGroup(group.name)}
-                    className="group p-3.5 rounded-2xl bg-[#16110c]/75 hover:bg-[#1e1710] border border-[#d49b38]/12 hover:border-[#d49b38]/32 transition-all cursor-pointer"
+                    className="group p-3.5 rounded-2xl bg-[#16110c]/75 hover:bg-[#1e1710] border border-[#d49b38]/12 hover:border-[#d49b38]/32 transition-colors cursor-pointer nanmu-card-opt"
                   >
                     <div
                       className={`relative aspect-square overflow-hidden mb-3 bg-[#100c09] ring-1 ring-[#d49b38]/18 ${
@@ -467,7 +472,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                           }
                         }}
                         title="播放全部"
-                        className="absolute right-2.5 bottom-2.5 w-10 h-10 rounded-full nanmu-gold-btn flex items-center justify-center opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0 transition-all cursor-pointer"
+                        className="absolute right-2.5 bottom-2.5 w-10 h-10 rounded-full nanmu-gold-btn flex items-center justify-center opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0 transition-[opacity,transform] cursor-pointer"
                       >
                         <Play size={16} fill="currentColor" className="ml-0.5" />
                       </button>
@@ -499,7 +504,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 <div
                   key={track.id}
                   onClick={() => onPlayTrack(track, displayedTracks)}
-                  className={`group rounded-2xl p-2.5 transition-all cursor-pointer border ${
+                  className={`group rounded-2xl p-2.5 transition-colors cursor-pointer border nanmu-card-opt ${
                     active
                       ? 'bg-[#d49b38]/12 border-[#d49b38]/40 shadow-[0_12px_32px_rgba(212,155,56,0.12)]'
                       : 'bg-[#16110c]/55 hover:bg-[#1e1710]/90 border-[#d49b38]/10 hover:border-[#d49b38]/28'
@@ -514,7 +519,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
                     {/* 左上无损格式徽标 */}
                     {isLossless && (
-                      <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded-md text-[9px] font-mono font-bold tracking-wider bg-black/65 backdrop-blur-md text-[#f4d382] border border-[#d49b38]/35">
+                      <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded-md text-[9px] font-mono font-bold tracking-wider bg-[#0d0906]/85 text-[#f4d382] border border-[#d49b38]/35">
                         {track.format}
                       </span>
                     )}
@@ -545,10 +550,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                             onToggleFavorite(track.id);
                           }}
                           title={fav ? '取消喜欢' : '加入我喜欢的'}
-                          className={`p-1.5 rounded-full backdrop-blur-md transition-colors cursor-pointer ${
+                          className={`p-1.5 rounded-full transition-colors cursor-pointer ${
                             fav
-                              ? 'bg-rose-500/25 text-rose-400'
-                              : 'bg-black/50 text-white/75 hover:text-rose-300'
+                              ? 'bg-[#2a1216]/90 text-rose-400'
+                              : 'bg-[#0e0a07]/80 text-white/80 hover:text-rose-300'
                           }`}
                         >
                           <Heart size={13} fill={fav ? 'currentColor' : 'none'} />
@@ -559,7 +564,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                             onEnqueueNext(track);
                           }}
                           title="下一首播放"
-                          className="p-1.5 rounded-full bg-black/50 backdrop-blur-md text-white/75 hover:text-[#f4d382] transition-colors cursor-pointer"
+                          className="p-1.5 rounded-full bg-[#0e0a07]/80 text-white/80 hover:text-[#f4d382] transition-colors cursor-pointer"
                         >
                           <ListPlus size={13} />
                         </button>

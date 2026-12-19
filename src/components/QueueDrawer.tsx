@@ -30,7 +30,7 @@ export const QueueDrawer: React.FC<QueueDrawerProps> = ({
   return (
     <div className="fixed inset-0 z-[120] flex justify-end">
       <div
-        className="absolute inset-0 bg-black/55 backdrop-blur-sm"
+        className="absolute inset-0 bg-black/60"
         onClick={onClose}
       />
 
@@ -76,7 +76,7 @@ export const QueueDrawer: React.FC<QueueDrawerProps> = ({
                 <div
                   key={track.id}
                   onClick={() => onPlayTrack(track)}
-                  className={`group flex items-center gap-3 px-3 py-2.5 rounded-xl transition-all cursor-pointer ${
+                  className={`group flex items-center gap-3 px-3 py-2.5 rounded-xl transition-colors cursor-pointer ${
                     active
                       ? 'bg-[#d49b38]/16 border border-[#d49b38]/30'
                       : 'hover:bg-white/5 border border-transparent'

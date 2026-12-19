@@ -9,12 +9,13 @@ use models::{CacheStats, ScanResult, Track};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use wayland_shortcuts::{ShortcutEnvInfo, WaylandShortcutState};
+use std::time::Duration;
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Manager, State,
 };
+use wayland_shortcuts::{ShortcutEnvInfo, WaylandShortcutState};
 
 struct AppConfig {
     close_to_tray: Mutex<bool>,
@@ -150,11 +151,93 @@ async fn clear_cover_cache(app_handle: AppHandle) -> Result<usize, String> {
         .map_err(|e| format!("清理缓存异常: {}", e))?
 }
 
+/// Fix two upstream `tao` Linux Wayland GTK3 bugs before the window is realized:
+/// 1. `tao::platform_impl::linux::wayland::header::WlHeader` wraps GTK's `HeaderBar` inside
+///    an `EventBox` with `set_above_child(true)`. After `hide()` + `show_all()`, the EventBox's
+///    input window stacks ABOVE the HeaderBar and swallows clicks on `- / □ / ×`, while also
+///    breaking GTK CSD border theming. Unwrapping the HeaderBar directly onto `set_titlebar()`
+///    fixes both the dead titlebar buttons and extra outer CSD border glitches.
+/// 2. Apply Golden Nanmu obsidian styling to the GTK window & headerbar to prevent gray borders
+///    or flashes during maximize/restore transitions.
+#[cfg(target_os = "linux")]
+fn patch_linux_gtk_window(window: &tauri::WebviewWindow) {
+    use gtk::prelude::*;
+
+    let Ok(gtk_win) = window.gtk_window() else {
+        return;
+    };
+
+    if let Some(titlebar) = gtk_win.titlebar() {
+        if let Ok(event_box) = titlebar.downcast::<gtk::EventBox>() {
+            if !gtk_win.is_realized() {
+                if let Some(child) = event_box.child() {
+                    event_box.remove(&child);
+                    gtk_win.set_titlebar(Some(&child));
+                } else {
+                    event_box.set_above_child(false);
+                }
+            } else {
+                event_box.set_above_child(false);
+            }
+        }
+    }
+
+    let css = r#"
+        window,
+        window.background {
+            background-color: #0b0806;
+        }
+        headerbar,
+        .titlebar {
+            background-image: none;
+            background-color: #130e0a;
+            color: #f5efe6;
+            border-bottom: 1px solid rgba(212, 155, 56, 0.14);
+            box-shadow: none;
+            min-height: 36px;
+        }
+        headerbar:backdrop,
+        .titlebar:backdrop {
+            background-color: #100c09;
+            color: #9e8d77;
+        }
+        headerbar .title {
+            font-weight: 600;
+            color: #f5efe6;
+        }
+        headerbar button.titlebutton {
+            color: #cbbca9;
+        }
+        headerbar button.titlebutton:hover {
+            color: #fae4a5;
+            background-color: rgba(212, 155, 56, 0.16);
+        }
+    "#;
+
+    let provider = gtk::CssProvider::new();
+    if provider.load_from_data(css.as_bytes()).is_ok() {
+        if let Some(screen) = gtk::prelude::GtkWindowExt::screen(&gtk_win) {
+            gtk::StyleContext::add_provider_for_screen(
+                &screen,
+                &provider,
+                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+        }
+    }
+}
+
 fn show_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
-        let _ = win.unminimize();
+        // Show FIRST so `tao` maps the window before unminimize/focus checks `get_visible()`.
         let _ = win.show();
-        let _ = win.set_focus();
+        let win_delayed = win.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(45));
+            if win_delayed.is_minimized().unwrap_or(false) {
+                let _ = win_delayed.unminimize();
+            }
+            let _ = win_delayed.set_focus();
+        });
     }
 }
 
@@ -216,6 +299,9 @@ pub fn run() {
             let _tray = tray_builder.build(app)?;
 
             if let Some(window) = app.get_webview_window("main") {
+                #[cfg(target_os = "linux")]
+                patch_linux_gtk_window(&window);
+
                 let win_handle = window.clone();
                 window.on_window_event(move |event| {
                     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -225,11 +311,20 @@ pub fn run() {
                             .lock()
                             .unwrap_or_else(|e| e.into_inner());
                         if is_enabled {
-                            let _ = win_handle.hide();
                             api.prevent_close();
+                            // Defer hide briefly so GTK finishes releasing the titlebar close button
+                            // pointer grab cleanly before unmapping the Wayland surface.
+                            let win_to_hide = win_handle.clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(Duration::from_millis(25));
+                                let _ = win_to_hide.hide();
+                            });
                         }
                     }
                 });
+
+                let _ = window.show();
+                let _ = window.set_focus();
             }
 
             Ok(())

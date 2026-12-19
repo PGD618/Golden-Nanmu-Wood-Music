@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   Heart,
@@ -12,78 +12,220 @@ import {
   SkipForward,
 } from 'lucide-react';
 import logo from '../assets/logo.png';
+import { useAmbientCover } from '../hooks/useAmbientCover';
 import { resolveAssetUrl } from '../services/tauriBridge';
 import type { PlayMode, Track } from '../types/music';
 import { formatTime } from '../utils/format';
 import { buildKaraokeSegments, type LyricLine, type ParsedLyrics } from '../utils/lrc';
 import { CoverImage } from './CoverImage';
 
+const UNSUNG_COLOR = 'rgba(240, 228, 212, 0.34)';
+const SUNG_COLOR = '#fae09e';
+const SUNG_SHADOW = '0 0 14px rgba(244, 198, 92, 0.36)';
+
 interface KaraokeLineProps {
   line: LyricLine;
+  audioRef: React.RefObject<HTMLAudioElement | null>;
+  isPlaying: boolean;
   currentTime: number;
   trackDuration: number;
 }
 
-const KaraokeLine: React.FC<KaraokeLineProps> = ({ line, currentTime, trackDuration }) => {
-  const segments = useMemo(
-    () => buildKaraokeSegments(line, trackDuration),
-    [line, trackDuration],
-  );
+/**
+ * Zero-React-rerender 60fps Kugou-style karaoke line.
+ * Updates ONLY the 1–2 currently sweeping character DOM nodes via refs inside rAF,
+ * keeping LyricDetailView completely free of 60fps React reconciliation overhead.
+ */
+const KaraokeLine: React.FC<KaraokeLineProps> = React.memo(
+  ({ line, audioRef, isPlaying, currentTime, trackDuration }) => {
+    const segments = useMemo(
+      () => buildKaraokeSegments(line, trackDuration),
+      [line, trackDuration],
+    );
+    const spanRefs = useRef<Array<HTMLSpanElement | null>>([]);
+    // State cache per character: -1 uninitialized, 0 unsung, 1 sweeping, 2 sung
+    const charStateRef = useRef<Int8Array>(new Int8Array(0));
 
-  return (
-    <span className="inline whitespace-pre-wrap">
-      {segments.map((seg, idx) => {
-        const span = Math.max(0.05, seg.end - seg.start);
-        const ratio = Math.max(0, Math.min(1, (currentTime - seg.start) / span));
-
-        if (ratio >= 0.999) {
-          return (
-            <span
-              key={idx}
-              style={{
-                color: '#fae09e',
-                textShadow: '0 0 18px rgba(244, 198, 92, 0.38)',
-              }}
-            >
-              {seg.text}
-            </span>
-          );
+    const paintAtTime = useCallback(
+      (t: number) => {
+        if (charStateRef.current.length !== segments.length) {
+          charStateRef.current = new Int8Array(segments.length).fill(-1);
         }
+        const states = charStateRef.current;
 
-        if (ratio <= 0.001) {
-          return (
-            <span
-              key={idx}
-              style={{
-                color: 'rgba(240, 228, 212, 0.34)',
-              }}
-            >
-              {seg.text}
-            </span>
-          );
+        for (let i = 0; i < segments.length; i++) {
+          const el = spanRefs.current[i];
+          if (!el) continue;
+
+          const seg = segments[i];
+          const span = Math.max(0.05, seg.end - seg.start);
+          const ratio = (t - seg.start) / span;
+
+          if (ratio >= 0.999) {
+            if (states[i] !== 2) {
+              el.style.backgroundImage = '';
+              el.style.webkitBackgroundClip = '';
+              el.style.backgroundClip = '';
+              el.style.webkitTextFillColor = '';
+              el.style.color = SUNG_COLOR;
+              el.style.textShadow = SUNG_SHADOW;
+              states[i] = 2;
+            }
+          } else if (ratio <= 0.001) {
+            if (states[i] !== 0) {
+              el.style.backgroundImage = '';
+              el.style.webkitBackgroundClip = '';
+              el.style.backgroundClip = '';
+              el.style.webkitTextFillColor = '';
+              el.style.textShadow = '';
+              el.style.color = UNSUNG_COLOR;
+              states[i] = 0;
+            }
+          } else {
+            const pct = +(ratio * 100).toFixed(1);
+            const featherEnd = Math.min(100, +(pct + 10).toFixed(1));
+            el.style.textShadow = '';
+            el.style.color = 'transparent';
+            el.style.webkitTextFillColor = 'transparent';
+            el.style.webkitBackgroundClip = 'text';
+            el.style.backgroundClip = 'text';
+            el.style.backgroundImage = `linear-gradient(90deg, #fff1c6 0%, #f4c358 ${pct}%, ${UNSUNG_COLOR} ${featherEnd}%, ${UNSUNG_COLOR} 100%)`;
+            states[i] = 1;
+          }
         }
+      },
+      [segments],
+    );
 
-        const pct = +(ratio * 100).toFixed(1);
-        const featherEnd = Math.min(100, +(pct + 10).toFixed(1));
-        return (
+    // Paint immediately on mount, seek, or pause
+    useEffect(() => {
+      charStateRef.current = new Int8Array(segments.length).fill(-1);
+      paintAtTime(audioRef.current?.currentTime ?? currentTime);
+    }, [segments, currentTime, audioRef, paintAtTime]);
+
+    // 60fps direct DOM sweep while playing (zero React setState!)
+    useEffect(() => {
+      if (!isPlaying) return;
+      let rafId = 0;
+      const tick = () => {
+        if (audioRef.current) {
+          paintAtTime(audioRef.current.currentTime);
+        }
+        rafId = window.requestAnimationFrame(tick);
+      };
+      rafId = window.requestAnimationFrame(tick);
+      return () => window.cancelAnimationFrame(rafId);
+    }, [isPlaying, audioRef, paintAtTime]);
+
+    return (
+      <span className="inline whitespace-pre-wrap">
+        {segments.map((seg, idx) => (
           <span
             key={idx}
-            style={{
-              backgroundImage: `linear-gradient(90deg, #fff1c6 0%, #f4c358 ${pct}%, rgba(240, 228, 212, 0.34) ${featherEnd}%, rgba(240, 228, 212, 0.34) 100%)`,
-              WebkitBackgroundClip: 'text',
-              backgroundClip: 'text',
-              color: 'transparent',
-              WebkitTextFillColor: 'transparent',
-              filter: 'drop-shadow(0 0 10px rgba(244, 198, 92, 0.35))',
+            ref={(node) => {
+              spanRefs.current[idx] = node;
             }}
+            style={{ color: UNSUNG_COLOR }}
           >
             {seg.text}
           </span>
-        );
-      })}
-    </span>
-  );
-};
+        ))}
+      </span>
+    );
+  },
+);
+
+interface LyricRowProps {
+  idx: number;
+  line: LyricLine;
+  synced: boolean;
+  isActive: boolean;
+  showTimestamp: boolean;
+  audioRef: React.RefObject<HTMLAudioElement | null>;
+  isPlaying: boolean;
+  currentTime: number;
+  trackDuration: number;
+  onSelect: (time: number) => void;
+}
+
+const LyricRow: React.FC<LyricRowProps> = React.memo(
+  ({
+    idx,
+    line,
+    synced,
+    isActive,
+    showTimestamp,
+    audioRef,
+    isPlaying,
+    currentTime,
+    trackDuration,
+    onSelect,
+  }) => (
+    <button
+      id={`lyric-line-${idx}`}
+      type="button"
+      disabled={!synced}
+      onClick={() => {
+        if (synced) onSelect(line.time);
+      }}
+      className={`group w-full text-center md:text-left px-4 py-2.5 rounded-2xl transition-colors duration-200 block ${
+        synced ? 'cursor-pointer hover:bg-[#d49b38]/8' : 'cursor-default'
+      }`}
+    >
+      <div className="flex items-baseline justify-center md:justify-start gap-3">
+        {synced && showTimestamp && (
+          <span
+            className={`hidden md:inline-block w-11 text-[11px] font-mono tabular-nums shrink-0 transition-opacity duration-200 ${
+              isActive
+                ? 'text-[#f4d382]/90 opacity-100'
+                : 'text-[#8c7b66] opacity-0 group-hover:opacity-100'
+            }`}
+          >
+            {formatTime(line.time)}
+          </span>
+        )}
+        <div
+          className={`flex-1 origin-center md:origin-left transition-transform duration-300 ease-out ${
+            isActive ? 'scale-[1.09]' : 'scale-100'
+          }`}
+        >
+          <p
+            className={`font-display font-bold leading-snug text-[21px] lg:text-[26px] transition-colors duration-200 ${
+              isActive
+                ? 'text-[#fae09e]'
+                : synced
+                  ? 'text-[#d6c7b4]/35 group-hover:text-[#f5efe6]/75'
+                  : 'text-[#ece1d2]/80'
+            }`}
+          >
+            {isActive ? (
+              <KaraokeLine
+                line={line}
+                audioRef={audioRef}
+                isPlaying={isPlaying}
+                currentTime={currentTime}
+                trackDuration={trackDuration}
+              />
+            ) : (
+              line.text
+            )}
+          </p>
+          {line.translation && (
+            <p
+              className={`mt-1.5 text-sm md:text-[15px] transition-colors duration-200 ${
+                isActive
+                  ? 'text-[#e3bb69]'
+                  : 'text-[#a6947e]/35 group-hover:text-[#c7b396]/70'
+              }`}
+            >
+              {line.translation}
+            </p>
+          )}
+        </div>
+      </div>
+    </button>
+  ),
+);
 
 interface LyricDetailViewProps {
   isOpen: boolean;
@@ -138,59 +280,140 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
   onToggleFavorite,
   onOpenQueue,
 }) => {
+  // Unmount heavy full-screen DOM when completely closed so main view resizing stays 60fps
+  const [shouldRender, setShouldRender] = useState(isOpen);
+  const [visible, setVisible] = useState(isOpen);
   const coverUrl = resolveAssetUrl(currentTrack?.coverPath);
+  const ambientUrl = useAmbientCover(shouldRender ? coverUrl : undefined);
+
+  const lyricsContainerRef = useRef<HTMLDivElement | null>(null);
   const manualScrollUntilRef = useRef(0);
-  const [smoothTime, setSmoothTime] = useState(currentTime);
+  const scrollRafRef = useRef(0);
 
-  // Sync smoothTime immediately on seek / pause / track change
   useEffect(() => {
-    setSmoothTime(currentTime);
-  }, [currentTime, currentTrack?.id]);
+    if (isOpen) {
+      setShouldRender(true);
+      const id = window.requestAnimationFrame(() => setVisible(true));
+      return () => window.cancelAnimationFrame(id);
+    }
+    setVisible(false);
+    const timer = window.setTimeout(() => setShouldRender(false), 320);
+    return () => window.clearTimeout(timer);
+  }, [isOpen]);
 
-  // 60fps smooth clock solely while full-screen lyric stage is visible and playing
-  useEffect(() => {
-    if (!isOpen || !isPlaying || !parsedLyrics.synced) return;
-    let rafId = 0;
-    const tick = () => {
-      if (audioRef.current) {
-        setSmoothTime(audioRef.current.currentTime);
+  const stopScrollAnim = useCallback(() => {
+    if (scrollRafRef.current) {
+      window.cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = 0;
+    }
+  }, []);
+
+  // Interruptible cubic-ease-out scrollTop animator (far smoother than WebKitGTK scrollIntoView)
+  const scrollToActiveLine = useCallback(
+    (idx: number, instant = false) => {
+      const container = lyricsContainerRef.current;
+      if (!container || idx < 0) return;
+      const targetEl = document.getElementById(`lyric-line-${idx}`);
+      if (!targetEl) return;
+
+      stopScrollAnim();
+
+      const containerRect = container.getBoundingClientRect();
+      const elRect = targetEl.getBoundingClientRect();
+      const rawTarget =
+        container.scrollTop +
+        (elRect.top - containerRect.top) -
+        container.clientHeight * 0.44 +
+        elRect.height * 0.5;
+      const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+      const targetTop = Math.max(0, Math.min(maxScroll, rawTarget));
+
+      if (instant || Math.abs(targetTop - container.scrollTop) < 2) {
+        container.scrollTop = targetTop;
+        return;
       }
-      rafId = window.requestAnimationFrame(tick);
-    };
-    rafId = window.requestAnimationFrame(tick);
-    return () => window.cancelAnimationFrame(rafId);
-  }, [isOpen, isPlaying, parsedLyrics.synced, audioRef]);
 
-  // Auto-scroll active lyric into center unless user recently scrolled manually
+      const startTop = container.scrollTop;
+      const delta = targetTop - startTop;
+      const startTs = performance.now();
+      const animDuration = 420;
+
+      const step = (now: number) => {
+        const elapsed = now - startTs;
+        const p = Math.min(1, elapsed / animDuration);
+        // Cubic ease-out
+        const eased = 1 - Math.pow(1 - p, 3);
+        container.scrollTop = startTop + delta * eased;
+        if (p < 1) {
+          scrollRafRef.current = window.requestAnimationFrame(step);
+        } else {
+          scrollRafRef.current = 0;
+        }
+      };
+
+      scrollRafRef.current = window.requestAnimationFrame(step);
+    },
+    [stopScrollAnim],
+  );
+
+  // Snap to active line right when opening detail view
   useEffect(() => {
-    if (!isOpen || !parsedLyrics.synced || activeLyricIdx < 0) return;
-    if (Date.now() < manualScrollUntilRef.current) return;
-    const el = document.getElementById(`lyric-line-${activeLyricIdx}`);
-    el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  }, [activeLyricIdx, isOpen, parsedLyrics.synced]);
+    if (!visible || !parsedLyrics.synced || activeLyricIdx < 0) return;
+    const id = window.requestAnimationFrame(() => scrollToActiveLine(activeLyricIdx, true));
+    return () => window.cancelAnimationFrame(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible, currentTrack?.id]);
 
-  const pauseAutoScroll = () => {
+  // Smoothly scroll when active lyric line advances
+  useEffect(() => {
+    if (!visible || !parsedLyrics.synced || activeLyricIdx < 0) return;
+    if (Date.now() < manualScrollUntilRef.current) return;
+    scrollToActiveLine(activeLyricIdx, false);
+  }, [activeLyricIdx, visible, parsedLyrics.synced, scrollToActiveLine]);
+
+  useEffect(() => stopScrollAnim, [stopScrollAnim]);
+
+  const pauseAutoScroll = useCallback(() => {
+    stopScrollAnim();
     manualScrollUntilRef.current = Date.now() + 3500;
-  };
+  }, [stopScrollAnim]);
+
+  const handleSelectLyric = useCallback(
+    (time: number) => {
+      manualScrollUntilRef.current = 0;
+      onSeekLyric(time);
+    },
+    [onSeekLyric],
+  );
+
+  if (!shouldRender) return null;
 
   return (
     <div
-      className={`fixed inset-0 z-[100] bg-[#0b0806] transition-all duration-500 ease-out transform ${
-        isOpen
+      className={`fixed inset-0 z-[100] bg-[#0b0806] transition-[transform,opacity] duration-300 ease-out will-change-transform ${
+        visible
           ? 'translate-y-0 opacity-100'
-          : 'translate-y-full opacity-0 pointer-events-none'
+          : 'translate-y-8 opacity-0 pointer-events-none'
       }`}
     >
-      {/* 氛围背景 */}
-      <div
-        className="absolute inset-0 opacity-35 blur-[110px] scale-125 transition-all duration-1000"
-        style={{
-          background: coverUrl
-            ? `url(${coverUrl}) center/cover no-repeat`
-            : 'radial-gradient(circle at 30% 35%, #5b3b15, #12281a 60%, #0b0806 100%)',
-        }}
-      />
-      <div className="absolute inset-0 bg-gradient-to-b from-[#0b0806]/75 via-[#100b08]/72 to-[#090705]/92" />
+      {/* 离屏预模糊氛围底图（零实时 CSS blur 滤镜开销） */}
+      {ambientUrl ? (
+        <img
+          src={ambientUrl}
+          alt=""
+          aria-hidden="true"
+          className="absolute inset-0 w-full h-full object-cover opacity-60 pointer-events-none select-none"
+        />
+      ) : (
+        <div
+          className="absolute inset-0 pointer-events-none"
+          style={{
+            background:
+              'radial-gradient(ellipse 75% 65% at 28% 35%, rgba(92, 59, 20, 0.45), rgba(18, 40, 26, 0.35) 55%, #0b0806 100%)',
+          }}
+        />
+      )}
+      <div className="absolute inset-0 bg-gradient-to-b from-[#0b0806]/68 via-[#100b08]/65 to-[#090705]/90 pointer-events-none" />
 
       <div className="relative h-full w-full flex flex-col px-8 md:px-14 py-7 max-w-[1520px] mx-auto">
         {/* 顶栏 */}
@@ -234,14 +457,19 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
           {/* 左侧：黑金封面展示 */}
           <div className="w-full max-w-[280px] md:w-[300px] lg:w-[380px] lg:max-w-[380px] shrink-0 flex flex-col items-center md:items-start">
             <div className="relative w-full aspect-square">
+              {/* 纯渐变氛围光环（替代高开销 blur-2xl） */}
               <div
-                className={`absolute -inset-4 rounded-[36px] bg-gradient-to-tr from-[#d49b38]/30 via-[#f4d382]/14 to-[#1b4a2c]/25 blur-2xl transition-opacity duration-700 ${
-                  isPlaying ? 'nanmu-aura-playing' : 'opacity-15'
+                className={`absolute -inset-8 rounded-full pointer-events-none transition-opacity duration-500 ${
+                  isPlaying ? 'opacity-100' : 'opacity-25'
                 }`}
+                style={{
+                  background:
+                    'radial-gradient(circle, rgba(212,155,56,0.22) 0%, rgba(27,74,44,0.12) 48%, transparent 72%)',
+                }}
               />
               <div
-                className={`relative w-full h-full rounded-[28px] overflow-hidden ring-1 ring-[#f4d382]/28 shadow-[0_28px_70px_rgba(0,0,0,0.75)] transition-all duration-700 ${
-                  isPlaying ? 'scale-100' : 'scale-[0.94] opacity-80'
+                className={`relative w-full h-full rounded-[28px] overflow-hidden ring-1 ring-[#f4d382]/28 shadow-[0_24px_56px_rgba(0,0,0,0.72)] transition-[transform,opacity] duration-500 ${
+                  isPlaying ? 'scale-100 opacity-100' : 'scale-[0.95] opacity-85'
                 }`}
               >
                 <CoverImage
@@ -284,11 +512,12 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
             </div>
           </div>
 
-          {/* 右侧：交互式逐字扫色双语歌词 */}
+          {/* 右侧：丝滑滚屏 + 零重渲染 60fps 逐字金丝高光歌词 */}
           <div
+            ref={lyricsContainerRef}
             onWheel={pauseAutoScroll}
             onTouchMove={pauseAutoScroll}
-            className="flex-1 w-full h-full overflow-y-auto px-2 md:px-6 custom-scrollbar-lyrics mask-linear-fade"
+            className="flex-1 w-full h-full overflow-y-auto px-2 md:px-6 custom-scrollbar-lyrics mask-linear-fade will-change-scroll"
           >
             {lyricsLoading ? (
               <div className="h-full flex items-center justify-center text-[#9c8b76] text-base tracking-wider">
@@ -304,7 +533,7 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
                 </p>
               </div>
             ) : (
-              <div className="py-[26vh] space-y-6">
+              <div className="py-[26vh] space-y-5">
                 {!parsedLyrics.synced && (
                   <div className="text-center mb-6">
                     <span className="inline-block px-3 py-1 rounded-full text-[11px] bg-[#d49b38]/12 text-[#d8b36b] border border-[#d49b38]/20">
@@ -313,72 +542,21 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
                   </div>
                 )}
 
-                {parsedLyrics.lines.map((line, idx) => {
-                  const isActive = parsedLyrics.synced && activeLyricIdx === idx;
-                  return (
-                    <button
-                      key={`${line.time}-${idx}`}
-                      id={`lyric-line-${idx}`}
-                      type="button"
-                      disabled={!parsedLyrics.synced}
-                      onClick={() => {
-                        if (!parsedLyrics.synced) return;
-                        manualScrollUntilRef.current = 0;
-                        setSmoothTime(line.time);
-                        onSeekLyric(line.time);
-                      }}
-                      className={`group w-full text-center md:text-left px-4 py-2 rounded-2xl transition-all duration-300 block ${
-                        parsedLyrics.synced ? 'cursor-pointer hover:bg-[#d49b38]/8' : 'cursor-default'
-                      }`}
-                    >
-                      <div className="flex items-baseline justify-center md:justify-start gap-3">
-                        {parsedLyrics.synced && showLyricTimestamps && (
-                          <span
-                            className={`hidden md:inline-block w-11 text-[11px] font-mono tabular-nums shrink-0 transition-opacity ${
-                              isActive
-                                ? 'text-[#f4d382]/90 opacity-100'
-                                : 'text-[#8c7b66] opacity-0 group-hover:opacity-100'
-                            }`}
-                          >
-                            {formatTime(line.time)}
-                          </span>
-                        )}
-                        <div className="flex-1">
-                          <p
-                            className={`font-display font-bold leading-snug transition-all duration-300 ${
-                              isActive
-                                ? 'text-2xl lg:text-[34px] origin-left'
-                                : parsedLyrics.synced
-                                  ? 'text-lg lg:text-2xl text-[#d6c7b4]/35 group-hover:text-[#f5efe6]/75'
-                                  : 'text-lg lg:text-2xl text-[#ece1d2]/80'
-                            }`}
-                          >
-                            {isActive ? (
-                              <KaraokeLine
-                                line={line}
-                                currentTime={smoothTime}
-                                trackDuration={duration}
-                              />
-                            ) : (
-                              line.text
-                            )}
-                          </p>
-                          {line.translation && (
-                            <p
-                              className={`mt-1.5 text-sm md:text-base transition-colors ${
-                                isActive
-                                  ? 'text-[#e3bb69]'
-                                  : 'text-[#a6947e]/35 group-hover:text-[#c7b396]/70'
-                              }`}
-                            >
-                              {line.translation}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-                    </button>
-                  );
-                })}
+                {parsedLyrics.lines.map((line, idx) => (
+                  <LyricRow
+                    key={`${line.time}-${idx}`}
+                    idx={idx}
+                    line={line}
+                    synced={parsedLyrics.synced}
+                    isActive={parsedLyrics.synced && activeLyricIdx === idx}
+                    showTimestamp={showLyricTimestamps}
+                    audioRef={audioRef}
+                    isPlaying={isPlaying}
+                    currentTime={currentTime}
+                    trackDuration={duration}
+                    onSelect={handleSelectLyric}
+                  />
+                ))}
               </div>
             )}
           </div>

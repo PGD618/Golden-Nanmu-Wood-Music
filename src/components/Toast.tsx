@@ -37,7 +37,7 @@ export const Toast: React.FC<ToastProps> = ({ toast }) => {
   return (
     <div className="fixed top-5 right-6 z-[300] pointer-events-none">
       <div
-        className={`flex items-center gap-2.5 px-4 py-2.5 rounded-2xl bg-[#18120c]/95 backdrop-blur-xl border shadow-2xl text-xs font-medium transition-all ${
+        className={`flex items-center gap-2.5 px-4 py-2.5 rounded-2xl bg-[#18120c]/98 border shadow-2xl text-xs font-medium transition-opacity ${
           toneStyles[toast.tone ?? 'info']
         }`}
       >

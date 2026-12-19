@@ -118,7 +118,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   return (
     <div className="fixed inset-0 z-[200] flex items-center justify-center px-4">
       <div
-        className="absolute inset-0 bg-black/70 backdrop-blur-xl"
+        className="absolute inset-0 bg-black/75"
         onClick={onClose}
       />
 
@@ -359,7 +359,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         setRecordHint(null);
                         setRecordingAction(isRec ? null : action);
                       }}
-                      className={`w-full px-3 py-2 rounded-xl text-xs font-mono flex items-center justify-between border transition-all cursor-pointer ${
+                      className={`w-full px-3 py-2 rounded-xl text-xs font-mono flex items-center justify-between border transition-colors cursor-pointer ${
                         isRec
                           ? 'bg-[#d49b38]/18 border-[#f4d382] text-[#fae4a5] ring-2 ring-[#d49b38]/25'
                           : err
@@ -414,7 +414,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {/* 版本与退出 */}
           <section className="pt-4 border-t border-[#d49b38]/10 flex items-center justify-between">
             <div className="text-[11px] font-mono text-[#756757]">
-              GOLDEN NANMU MUSIC v0.2.2
+              GOLDEN NANMU MUSIC v0.2.3
             </div>
             {isTauriRuntime() && (
               <button

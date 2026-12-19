@@ -1,6 +1,6 @@
 {
   "productName": "金丝楠音乐",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "identifier": "com.jinsinan.music",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -18,7 +18,9 @@
         "minHeight": 640,
         "center": true,
         "resizable": true,
-        "transparent": false
+        "transparent": false,
+        "visible": false,
+        "backgroundColor": "#0b0806"
       }
     ],
     "security": {

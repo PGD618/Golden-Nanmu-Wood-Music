@@ -79,7 +79,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
 
   return (
     <footer className="px-6 pb-5 pt-2 shrink-0 z-30">
-      <div className="h-[88px] nanmu-dock backdrop-blur-2xl rounded-[24px] px-5 flex items-center gap-4">
+      <div className="h-[88px] nanmu-dock rounded-[24px] px-5 flex items-center gap-4">
         {/* 左侧：曲目信息与喜欢 */}
         <div className="flex items-center gap-3 w-[26%] min-w-[200px]">
           <button
@@ -123,7 +123,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
             <button
               onClick={onToggleFavorite}
               title={isFavorite ? '取消喜欢' : '加入我喜欢的'}
-              className={`p-2 rounded-xl transition-all cursor-pointer shrink-0 ${
+              className={`p-2 rounded-xl transition-colors cursor-pointer shrink-0 ${
                 isFavorite
                   ? 'text-rose-400 bg-rose-500/12'
                   : 'text-[#8c7b66] hover:text-rose-300 hover:bg-white/5'
