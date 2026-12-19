@@ -169,6 +169,11 @@ export function useSettings({ actionsRef, notify }: UseSettingsOptions) {
         closeToTray: saved?.closeToTray ?? DEFAULT_SETTINGS.closeToTray,
         autoStart: saved?.autoStart ?? DEFAULT_SETTINGS.autoStart,
         showLyricTimestamps: saved?.showLyricTimestamps ?? DEFAULT_SETTINGS.showLyricTimestamps,
+        showLyricTranslation: saved?.showLyricTranslation ?? DEFAULT_SETTINGS.showLyricTranslation,
+        lyricOffsetMs:
+          typeof saved?.lyricOffsetMs === 'number' && Number.isFinite(saved.lyricOffsetMs)
+            ? Math.max(-2000, Math.min(2000, Math.round(saved.lyricOffsetMs)))
+            : DEFAULT_SETTINGS.lyricOffsetMs,
         shortcuts: mergedShortcuts,
       };
 
@@ -216,6 +221,18 @@ export function useSettings({ actionsRef, notify }: UseSettingsOptions) {
   const toggleShowLyricTimestamps = useCallback(async () => {
     await applySettings({ ...settings, showLyricTimestamps: !settings.showLyricTimestamps });
   }, [applySettings, settings]);
+
+  const toggleShowLyricTranslation = useCallback(async () => {
+    await applySettings({ ...settings, showLyricTranslation: !settings.showLyricTranslation });
+  }, [applySettings, settings]);
+
+  const setLyricOffsetMs = useCallback(
+    async (nextMs: number) => {
+      const clamped = Math.max(-2000, Math.min(2000, Math.round(nextMs)));
+      await applySettings({ ...settings, lyricOffsetMs: clamped });
+    },
+    [applySettings, settings],
+  );
 
   const updateShortcut = useCallback(
     async (action: ShortcutAction, accelerator: string) => {
@@ -277,6 +294,8 @@ export function useSettings({ actionsRef, notify }: UseSettingsOptions) {
     toggleCloseToTray,
     toggleAutoStart,
     toggleShowLyricTimestamps,
+    toggleShowLyricTranslation,
+    setLyricOffsetMs,
     updateShortcut,
     resetShortcuts,
     openWaylandShortcutConfig,

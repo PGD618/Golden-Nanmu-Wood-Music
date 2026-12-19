@@ -20,10 +20,16 @@ export interface PlayerControlActions {
 interface UseAudioPlayerOptions {
   libraryTracks: Track[];
   hydrated: boolean;
+  lyricOffsetMs?: number;
   notify: (text: string, tone?: ToastMessage['tone']) => void;
 }
 
-export function useAudioPlayer({ libraryTracks, hydrated, notify }: UseAudioPlayerOptions) {
+export function useAudioPlayer({
+  libraryTracks,
+  hydrated,
+  lyricOffsetMs = 0,
+  notify,
+}: UseAudioPlayerOptions) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [queue, setQueue] = useState<Track[]>([]);
   const [currentTrackId, setCurrentTrackId] = useState<string | null>(null);
@@ -40,7 +46,6 @@ export function useAudioPlayer({ libraryTracks, hydrated, notify }: UseAudioPlay
   const restoredRef = useRef(false);
   const pendingSeekRef = useRef<number | null>(null);
   const historyRef = useRef<string[]>([]);
-  const lyricsCacheRef = useRef<Map<string, string | null>>(new Map());
   const lastPersistTimeRef = useRef(0);
 
   const currentIdx = useMemo(
@@ -164,17 +169,10 @@ export function useAudioPlayer({ libraryTracks, hydrated, notify }: UseAudioPlay
       return;
     }
 
-    if (lyricsCacheRef.current.has(currentTrack.path)) {
-      setLyricsRaw(lyricsCacheRef.current.get(currentTrack.path) ?? null);
-      setLyricsLoading(false);
-      return;
-    }
-
     setLyricsLoading(true);
     fetchTrackLyrics(currentTrack.path)
       .then((text) => {
         if (cancelled) return;
-        lyricsCacheRef.current.set(currentTrack.path, text ?? null);
         setLyricsRaw(text ?? null);
       })
       .catch((err) => {
@@ -192,8 +190,11 @@ export function useAudioPlayer({ libraryTracks, hydrated, notify }: UseAudioPlay
 
   const parsedLyrics = useMemo(() => parseLyrics(lyricsRaw), [lyricsRaw]);
   const activeLyricIdx = useMemo(
-    () => (parsedLyrics.synced ? findActiveLyricIndex(parsedLyrics.lines, currentTime) : -1),
-    [parsedLyrics, currentTime],
+    () =>
+      parsedLyrics.synced
+        ? findActiveLyricIndex(parsedLyrics.lines, currentTime + lyricOffsetMs / 1000)
+        : -1,
+    [parsedLyrics, currentTime, lyricOffsetMs],
   );
 
   const loadAndPlay = useCallback(

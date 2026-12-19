@@ -2,6 +2,8 @@ export interface LyricWord {
   text: string;
   start: number;
   end: number;
+  /** True for whitespace-only pause segments like `<00:25.67> <00:26.81>` */
+  isPauseSpace?: boolean;
 }
 
 export interface LyricLine {
@@ -9,17 +11,19 @@ export interface LyricLine {
   endTime?: number;
   text: string;
   translation?: string;
-  /** Present when Enhanced LRC word timestamps `<mm:ss.xx>` exist */
+  /** Present and non-empty ONLY for Enhanced LRC lines carrying `<mm:ss.xx>` word timestamps */
   words?: LyricWord[];
 }
 
 export interface ParsedLyrics {
   synced: boolean;
+  hasEnhancedWords: boolean;
+  hasTranslations: boolean;
   lines: LyricLine[];
 }
 
 const TIMESTAMP_GLOBAL_RE = /\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g;
-const ENHANCED_WORD_RE = /<(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?>([^<]*)/g;
+const ENHANCED_TAG_RE = /<(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?>/g;
 const OFFSET_RE = /^\[offset:([+-]?\d+)\]$/i;
 const METADATA_LINE_RE = /^\[(ti|ar|al|by|re|ve|length|tool|sign|qq|total):.*\]$/i;
 
@@ -30,54 +34,120 @@ function parseFractionToSeconds(fraction?: string): number {
   return parseInt(fraction.slice(0, 3), 10) / 1000;
 }
 
-function parseEnhancedWords(rawContent: string, offsetSeconds: number): { cleanText: string; words?: LyricWord[] } {
-  ENHANCED_WORD_RE.lastIndex = 0;
-  const rawMatches: Array<{ start: number; text: string }> = [];
+interface EnhancedLineResult {
+  cleanText: string;
+  words?: LyricWord[];
+  closingEndTime?: number;
+}
+
+/**
+ * Parse inline Enhanced LRC `<mm:ss.xx>` / `<mm:ss.xxx>` word timestamps strictly per spec:
+ * - Each `<t_i>` and its following segment `seg_i` up to `<t_{i+1}>` forms a WordSpan `{ start: t_i, end: t_{i+1} }`.
+ * - Empty `seg_i` (such as closing `<t_end>` at line end, or adjacent `<t_prev_end><t_next_start>`)
+ *   is NOT emitted as a visible span; it closes the previous span's `end` and records `closingEndTime`.
+ * - Whitespace-only segments (such as English breath pauses `<00:25.67> <00:26.81>on `) are kept
+ *   with `isPauseSpace: true` so word spacing never collapses while remaining neutral during pauses.
+ */
+function parseEnhancedWords(rawContent: string, offsetSeconds: number): EnhancedLineResult {
+  ENHANCED_TAG_RE.lastIndex = 0;
+  const tags: Array<{ time: number; index: number; endIndex: number }> = [];
   let match: RegExpExecArray | null;
-  while ((match = ENHANCED_WORD_RE.exec(rawContent)) !== null) {
+  while ((match = ENHANCED_TAG_RE.exec(rawContent)) !== null) {
     const t =
       parseInt(match[1], 10) * 60 +
       parseInt(match[2], 10) +
-      parseFractionToSeconds(match[3]) +
+      parseFractionToSeconds(match[3]) -
       offsetSeconds;
-    rawMatches.push({ start: Math.max(0, t), text: match[4] });
+    tags.push({
+      time: Math.max(0, t),
+      index: match.index,
+      endIndex: match.index + match[0].length,
+    });
   }
 
-  if (rawMatches.length === 0) {
+  if (tags.length === 0) {
     return { cleanText: rawContent.trim() };
   }
 
   const words: LyricWord[] = [];
-  for (let i = 0; i < rawMatches.length; i++) {
-    const cur = rawMatches[i];
-    if (!cur.text) continue;
-    const nextStart = rawMatches[i + 1]?.start ?? cur.start + Math.max(0.35, cur.text.length * 0.28);
+  const prefixText = rawContent.slice(0, tags[0].index);
+  if (prefixText.trim().length > 0) {
     words.push({
-      text: cur.text,
-      start: cur.start,
-      end: Math.max(cur.start + 0.08, nextStart),
+      text: prefixText.trimStart(),
+      start: tags[0].time,
+      end: tags[0].time,
     });
   }
 
+  let closingEndTime: number | undefined;
+
+  for (let i = 0; i < tags.length; i++) {
+    const curTag = tags[i];
+    const nextTag = tags[i + 1];
+    const segText = nextTag
+      ? rawContent.slice(curTag.endIndex, nextTag.index)
+      : rawContent.slice(curTag.endIndex);
+
+    if (segText.length === 0) {
+      // Closing tag at line end or silent boundary marker between adjacent tags
+      if (!nextTag) {
+        closingEndTime = curTag.time;
+      }
+      continue;
+    }
+
+    const isPauseSpace = segText.trim().length === 0;
+    // Ignore trailing pure whitespace after the closing tag
+    if (isPauseSpace && !nextTag) {
+      closingEndTime = curTag.time;
+      continue;
+    }
+
+    const segEnd = nextTag
+      ? Math.max(curTag.time, nextTag.time)
+      : curTag.time + Math.max(0.3, segText.trim().length * 0.25);
+
+    words.push({
+      text: segText,
+      start: curTag.time,
+      end: segEnd,
+      isPauseSpace: isPauseSpace || undefined,
+    });
+  }
+
+  // Drop leading/trailing pure whitespace spans while keeping internal breath spaces intact
+  while (words.length > 0 && words[0].isPauseSpace) {
+    words.shift();
+  }
+  while (words.length > 0 && words[words.length - 1].isPauseSpace) {
+    words.pop();
+  }
+
   const cleanText = words.map((w) => w.text).join('').trim();
+  if (closingEndTime === undefined && words.length > 0) {
+    closingEndTime = words[words.length - 1].end;
+  }
+
   return {
     cleanText,
     words: words.length > 0 ? words : undefined,
+    closingEndTime,
   };
 }
 
 /**
- * Parse LRC lyrics supporting:
- * - Multiple timestamps per line: `[00:12.50][01:24.00]Chorus`
- * - Enhanced LRC word-by-word karaoke tags: `[00:12.50]<00:12.50>花<00:12.90>店`
- * - Optional fractional seconds with `.` or `:` (`[01:23]`, `[01:23.45]`, `[01:23.456]`, `[01:23:45]`)
- * - `[offset:+/-ms]` shift tag
- * - Bilingual / translated lyrics sharing the same timestamp (within 50ms)
- * - Unsynchronized plain-text lyrics fallback
+ * Parse standard & Enhanced LRC lyrics supporting:
+ * - Standard Enhanced LRC `<mm:ss.xx>` / `<mm:ss.xxx>` word-by-word spans + line closing `<t_end>`
+ * - Mid-line breath pauses (`<t_end> <t_next>`) preserving natural word spacing
+ * - Same-timestamp bilingual translation merging (`<= 50ms`, prefers Enhanced line as primary)
+ * - Multiple line timestamps (`[00:12.50][01:24.00]Chorus`)
+ * - Empty line end-markers (`[00:32.03]`) for standard line-level LRC
+ * - Standard `[offset:+/-ms]` shift tag (`+500` = 500ms earlier -> `t - offset`)
+ * - Plain unsynchronized text lyrics fallback
  */
 export function parseLyrics(raw?: string | null): ParsedLyrics {
   if (!raw || !raw.trim()) {
-    return { synced: false, lines: [] };
+    return { synced: false, hasEnhancedWords: false, hasTranslations: false, lines: [] };
   }
 
   const normalized = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
@@ -86,10 +156,12 @@ export function parseLyrics(raw?: string | null): ParsedLyrics {
   let offsetSeconds = 0;
   const timedEntries: Array<{
     time: number;
+    endTime?: number;
     text: string;
     words?: LyricWord[];
     order: number;
   }> = [];
+  const endMarkers: number[] = [];
   const plainLines: string[] = [];
 
   rawLines.forEach((rawLine, lineIdx) => {
@@ -118,13 +190,18 @@ export function parseLyrics(raw?: string | null): ParsedLyrics {
 
     if (timestamps.length > 0) {
       const rawContent = trimmed.replace(TIMESTAMP_GLOBAL_RE, '');
-      const { cleanText, words } = parseEnhancedWords(rawContent, offsetSeconds);
-      if (!cleanText) return;
+      const { cleanText, words, closingEndTime } = parseEnhancedWords(rawContent, offsetSeconds);
+      if (!cleanText) {
+        timestamps.forEach((t) => {
+          endMarkers.push(Math.max(0, t - offsetSeconds));
+        });
+        return;
+      }
       timestamps.forEach((t, tsIdx) => {
         timedEntries.push({
-          time: Math.max(0, t + offsetSeconds),
+          time: Math.max(0, t - offsetSeconds),
+          endTime: tsIdx === 0 ? closingEndTime : undefined,
           text: cleanText,
-          // Enhanced word tags only align with the first timestamp if multiple exist
           words: tsIdx === 0 ? words : undefined,
           order: lineIdx,
         });
@@ -137,6 +214,8 @@ export function parseLyrics(raw?: string | null): ParsedLyrics {
   if (timedEntries.length === 0) {
     return {
       synced: false,
+      hasEnhancedWords: false,
+      hasTranslations: false,
       lines: plainLines.map((text, idx) => ({ time: idx, text })),
     };
   }
@@ -147,94 +226,90 @@ export function parseLyrics(raw?: string | null): ParsedLyrics {
     }
     return a.time - b.time;
   });
+  endMarkers.sort((a, b) => a - b);
 
   // Merge bilingual / translated lines that share the same timestamp (<= 50ms apart)
   const merged: LyricLine[] = [];
   for (const entry of timedEntries) {
     const prev = merged[merged.length - 1];
     if (prev && Math.abs(prev.time - entry.time) <= 0.05 && entry.text !== prev.text) {
-      if (!prev.translation) {
-        prev.translation = entry.text;
+      const prevHasWords = Boolean(prev.words && prev.words.length > 0);
+      const entryHasWords = Boolean(entry.words && entry.words.length > 0);
+
+      if (!prevHasWords && entryHasWords) {
+        // Translation appeared before the enhanced main line: promote enhanced line to primary
+        prev.translation = prev.translation ? `${prev.text} / ${prev.translation}` : prev.text;
+        prev.text = entry.text;
+        prev.words = entry.words;
+        prev.endTime = entry.endTime;
+      } else if (!entryHasWords) {
+        // Standard case: plain translation line follows primary line
+        prev.translation = prev.translation ? `${prev.translation} / ${entry.text}` : entry.text;
       } else {
-        prev.translation = `${prev.translation} / ${entry.text}`;
+        // Both lines have their own word-by-word timestamps (e.g. duet): keep as separate line
+        merged.push({
+          time: entry.time,
+          endTime: entry.endTime,
+          text: entry.text,
+          words: entry.words,
+        });
       }
     } else {
       merged.push({
         time: entry.time,
+        endTime: entry.endTime,
         text: entry.text,
         words: entry.words,
       });
     }
   }
 
-  // Compute endTime for each synced line to drive Kugou-style karaoke sweep smoothly
+  // Fill endTime for lines that did not carry an explicit closing `<t_end>`
+  let markerCursor = 0;
+  let hasEnhancedWords = false;
+  let hasTranslations = false;
   for (let i = 0; i < merged.length; i++) {
     const cur = merged[i];
+    if (cur.translation) {
+      hasTranslations = true;
+    }
+    const nextTime = merged[i + 1]?.time ?? Number.POSITIVE_INFINITY;
+
     if (cur.words && cur.words.length > 0) {
-      cur.endTime = cur.words[cur.words.length - 1].end;
+      hasEnhancedWords = true;
+      // If the final word had no closing tag, clamp its end to nextTime when available
+      const lastWord = cur.words[cur.words.length - 1];
+      if (cur.endTime === undefined) {
+        if (Number.isFinite(nextTime) && nextTime > lastWord.start) {
+          lastWord.end = Math.min(lastWord.end, nextTime);
+        }
+        cur.endTime = lastWord.end;
+      }
       continue;
     }
-    const next = merged[i + 1];
-    if (next) {
-      const gap = Math.max(0.4, next.time - cur.time);
-      // Cap long instrumental interludes so a short lyric doesn't crawl across a 15s solo
-      const charCount = Array.from(cur.text).length;
-      const estimatedMax = Math.max(3.2, charCount * 0.55);
-      cur.endTime = cur.time + Math.min(gap, estimatedMax);
-    } else {
-      const charCount = Array.from(cur.text).length;
-      cur.endTime = cur.time + Math.max(3.0, charCount * 0.35);
+
+    while (markerCursor < endMarkers.length && endMarkers[markerCursor] <= cur.time + 0.15) {
+      markerCursor += 1;
+    }
+    const explicitEnd =
+      markerCursor < endMarkers.length && endMarkers[markerCursor] < nextTime
+        ? endMarkers[markerCursor]
+        : null;
+
+    if (explicitEnd !== null) {
+      cur.endTime = Math.max(cur.time + 0.25, explicitEnd);
+    } else if (Number.isFinite(nextTime)) {
+      cur.endTime = nextTime;
     }
   }
 
-  return { synced: true, lines: merged };
+  return { synced: true, hasEnhancedWords, hasTranslations, lines: merged };
 }
 
-function charTimingWeight(ch: string): number {
-  if (/\s/.test(ch)) return 0.55;
-  if (/[，。、！？,.!?;；：:\-—~·]/.test(ch)) return 0.65;
-  if (/[a-zA-Z0-9]/.test(ch)) return 0.52;
-  return 1.0; // CJK ideographs and full-width chars
-}
-
-/**
- * Produce per-character / per-word karaoke timing segments for an active lyric line.
- * Uses Enhanced LRC word tags if available, or distributes line duration naturally by character weight.
- */
-export function buildKaraokeSegments(line: LyricLine, trackDuration = 0): LyricWord[] {
-  if (line.words && line.words.length > 0) {
-    return line.words;
-  }
-
-  const chars = Array.from(line.text);
-  if (chars.length === 0) return [];
-
-  let endTime = line.endTime ?? line.time + Math.max(3.0, chars.length * 0.35);
-  if (trackDuration > line.time + 0.3 && endTime > trackDuration) {
-    endTime = trackDuration;
-  }
-  const totalDur = Math.max(0.35, endTime - line.time);
-
-  const weights = chars.map(charTimingWeight);
-  const weightSum = weights.reduce((a, b) => a + b, 0) || 1;
-
-  const segments: LyricWord[] = [];
-  let cursor = line.time;
-  for (let i = 0; i < chars.length; i++) {
-    const segDur = (weights[i] / weightSum) * totalDur;
-    segments.push({
-      text: chars[i],
-      start: cursor,
-      end: cursor + segDur,
-    });
-    cursor += segDur;
-  }
-  return segments;
-}
-
-export function findActiveLyricIndex(lines: LyricLine[], currentTime: number): number {
+export function findActiveLyricIndex(lines: LyricLine[], effectiveTime: number): number {
   if (lines.length === 0) return -1;
-  const t = currentTime + 0.08;
+  // Tiny 30ms lead ensures KaraokeLine mounts right before the first character starts sweeping
+  const t = effectiveTime + 0.03;
   let lo = 0;
   let hi = lines.length - 1;
   let ans = -1;

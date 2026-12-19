@@ -10,6 +10,7 @@ import { useAudioPlayer } from './hooks/useAudioPlayer';
 import { useLibrary } from './hooks/useLibrary';
 import { useSettings } from './hooks/useSettings';
 import type { LayoutMode, NavView, ShortcutAction, SortKey, ToastMessage } from './types/music';
+import { findActiveLyricIndex } from './utils/lrc';
 import { keyboardEventToShortcut } from './utils/shortcuts';
 
 const App: React.FC = () => {
@@ -55,6 +56,16 @@ const App: React.FC = () => {
   const albumCount = useMemo(
     () => new Set(library.tracks.map((t) => t.album)).size,
     [library.tracks],
+  );
+  const activeLyricIdx = useMemo(
+    () =>
+      player.parsedLyrics.synced
+        ? findActiveLyricIndex(
+            player.parsedLyrics.lines,
+            player.currentTime + settingsMgr.settings.lyricOffsetMs / 1000,
+          )
+        : -1,
+    [player.parsedLyrics, player.currentTime, settingsMgr.settings.lyricOffsetMs],
   );
 
   const handleSelectView = useCallback((view: NavView) => {
@@ -223,8 +234,12 @@ const App: React.FC = () => {
         progressPercent={player.progressPercent}
         isFavorite={isCurrentFavorite}
         showLyricTimestamps={settingsMgr.settings.showLyricTimestamps}
+        showLyricTranslation={settingsMgr.settings.showLyricTranslation}
+        onToggleLyricTranslation={() => void settingsMgr.toggleShowLyricTranslation()}
+        lyricOffsetMs={settingsMgr.settings.lyricOffsetMs}
+        onChangeLyricOffsetMs={(ms) => void settingsMgr.setLyricOffsetMs(ms)}
         parsedLyrics={player.parsedLyrics}
-        activeLyricIdx={player.activeLyricIdx}
+        activeLyricIdx={activeLyricIdx}
         lyricsLoading={player.lyricsLoading}
         onTogglePlay={player.togglePlay}
         onPrev={player.handlePrev}
@@ -275,6 +290,8 @@ const App: React.FC = () => {
         onToggleCloseToTray={() => void settingsMgr.toggleCloseToTray()}
         onToggleAutoStart={() => void settingsMgr.toggleAutoStart()}
         onToggleShowLyricTimestamps={() => void settingsMgr.toggleShowLyricTimestamps()}
+        onToggleShowLyricTranslation={() => void settingsMgr.toggleShowLyricTranslation()}
+        onChangeLyricOffsetMs={(ms) => void settingsMgr.setLyricOffsetMs(ms)}
         onUpdateShortcut={settingsMgr.updateShortcut}
         onResetShortcuts={settingsMgr.resetShortcuts}
         onOpenWaylandShortcutConfig={settingsMgr.openWaylandShortcutConfig}

@@ -167,6 +167,8 @@ fn patch_linux_gtk_window(window: &tauri::WebviewWindow) {
         return;
     };
 
+    gtk_win.style_context().add_class("nanmu-main-window");
+
     if let Some(titlebar) = gtk_win.titlebar() {
         if let Ok(event_box) = titlebar.downcast::<gtk::EventBox>() {
             if !gtk_win.is_realized() {
@@ -183,12 +185,12 @@ fn patch_linux_gtk_window(window: &tauri::WebviewWindow) {
     }
 
     let css = r#"
-        window,
-        window.background {
+        window.nanmu-main-window,
+        window.nanmu-main-window.background {
             background-color: #0b0806;
         }
-        headerbar,
-        .titlebar {
+        window.nanmu-main-window headerbar,
+        window.nanmu-main-window .titlebar {
             background-image: none;
             background-color: #130e0a;
             color: #f5efe6;
@@ -196,19 +198,19 @@ fn patch_linux_gtk_window(window: &tauri::WebviewWindow) {
             box-shadow: none;
             min-height: 36px;
         }
-        headerbar:backdrop,
-        .titlebar:backdrop {
+        window.nanmu-main-window headerbar:backdrop,
+        window.nanmu-main-window .titlebar:backdrop {
             background-color: #100c09;
             color: #9e8d77;
         }
-        headerbar .title {
+        window.nanmu-main-window headerbar .title {
             font-weight: 600;
             color: #f5efe6;
         }
-        headerbar button.titlebutton {
+        window.nanmu-main-window headerbar button.titlebutton {
             color: #cbbca9;
         }
-        headerbar button.titlebutton:hover {
+        window.nanmu-main-window headerbar button.titlebutton:hover {
             color: #fae4a5;
             background-color: rgba(212, 155, 56, 0.16);
         }
@@ -273,8 +275,9 @@ pub fn run() {
             let quit_i = MenuItem::with_id(app, "quit", "彻底退出", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_i, &quit_i])?;
 
-            let mut tray_builder = TrayIconBuilder::new()
+            let mut tray_builder = TrayIconBuilder::with_id("main-tray")
                 .menu(&menu)
+                .show_menu_on_left_click(false)
                 .tooltip("金丝楠音乐")
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "quit" => app.exit(0),
@@ -296,7 +299,8 @@ pub fn run() {
                 tray_builder = tray_builder.icon(icon.clone());
             }
 
-            let _tray = tray_builder.build(app)?;
+            let tray = tray_builder.build(app)?;
+            app.manage(tray);
 
             if let Some(window) = app.get_webview_window("main") {
                 #[cfg(target_os = "linux")]

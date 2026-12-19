@@ -29,6 +29,8 @@ interface SettingsModalProps {
   onToggleCloseToTray: () => void;
   onToggleAutoStart: () => void;
   onToggleShowLyricTimestamps: () => void;
+  onToggleShowLyricTranslation: () => void;
+  onChangeLyricOffsetMs: (nextMs: number) => void;
   onUpdateShortcut: (action: ShortcutAction, accelerator: string) => Promise<boolean>;
   onResetShortcuts: () => Promise<void>;
   onOpenWaylandShortcutConfig: () => Promise<void>;
@@ -53,6 +55,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onToggleCloseToTray,
   onToggleAutoStart,
   onToggleShowLyricTimestamps,
+  onToggleShowLyricTranslation,
+  onChangeLyricOffsetMs,
   onUpdateShortcut,
   onResetShortcuts,
   onOpenWaylandShortcutConfig,
@@ -220,6 +224,70 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     }`}
                   />
                 </button>
+              </div>
+
+              <div className="flex items-center justify-between p-4 rounded-2xl bg-white/[0.03] border border-[#d49b38]/10">
+                <div>
+                  <p className="text-sm font-medium text-[#f5efe6]">显示双语歌词翻译</p>
+                  <p className="text-xs text-[#8c7b66] mt-0.5">
+                    播放英文等外语歌曲时展示中文译文副行（也可在全屏歌词页右上角「译」一键切换）
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.showLyricTranslation}
+                  onClick={onToggleShowLyricTranslation}
+                  className={`w-12 h-6 rounded-full relative transition-colors cursor-pointer shrink-0 ${
+                    settings.showLyricTranslation ? 'bg-[#d49b38]' : 'bg-white/12'
+                  }`}
+                >
+                  <span
+                    className={`absolute top-1 w-4 h-4 rounded-full bg-[#fdf6e7] shadow transition-all ${
+                      settings.showLyricTranslation ? 'left-7' : 'left-1'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-4 p-4 rounded-2xl bg-white/[0.03] border border-[#d49b38]/10">
+                <div>
+                  <p className="text-sm font-medium text-[#f5efe6]">全局歌词时钟偏移校准</p>
+                  <p className="text-xs text-[#8c7b66] mt-0.5">
+                    用于适配蓝牙耳机或 Linux PipeWire / DAC 输出缓冲延迟（正值提前、负值延后）
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onChangeLyricOffsetMs(settings.lyricOffsetMs - 50)}
+                    className="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-[#d49b38]/18 text-xs font-mono text-[#d8cab8] cursor-pointer"
+                  >
+                    -50ms
+                  </button>
+                  <span className="w-16 text-center text-xs font-mono tabular-nums font-semibold text-[#f4d382]">
+                    {settings.lyricOffsetMs > 0
+                      ? `+${settings.lyricOffsetMs}ms`
+                      : `${settings.lyricOffsetMs}ms`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onChangeLyricOffsetMs(settings.lyricOffsetMs + 50)}
+                    className="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-[#d49b38]/18 text-xs font-mono text-[#d8cab8] cursor-pointer"
+                  >
+                    +50ms
+                  </button>
+                  {settings.lyricOffsetMs !== 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onChangeLyricOffsetMs(0)}
+                      title="重置为 0ms"
+                      className="p-1.5 rounded-lg text-[#9e8d77] hover:text-[#fae4a5] hover:bg-white/8 cursor-pointer"
+                    >
+                      <RotateCcw size={13} />
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           </section>
@@ -414,7 +482,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {/* 版本与退出 */}
           <section className="pt-4 border-t border-[#d49b38]/10 flex items-center justify-between">
             <div className="text-[11px] font-mono text-[#756757]">
-              GOLDEN NANMU MUSIC v0.2.3
+              GOLDEN NANMU MUSIC v0.2.4
             </div>
             {isTauriRuntime() && (
               <button

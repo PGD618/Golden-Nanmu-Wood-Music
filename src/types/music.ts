@@ -54,6 +54,10 @@ export interface AppSettings {
   closeToTray: boolean;
   autoStart: boolean;
   showLyricTimestamps: boolean;
+  /** Whether to display bilingual translation sub-lines when present */
+  showLyricTranslation: boolean;
+  /** Global lyric clock offset in milliseconds (+ advances lyrics earlier, - delays) */
+  lyricOffsetMs: number;
   shortcuts: ShortcutMap;
 }
 
@@ -83,5 +87,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   closeToTray: true,
   autoStart: false,
   showLyricTimestamps: false,
+  showLyricTranslation: true,
+  lyricOffsetMs: 0,
   shortcuts: { ...DEFAULT_SHORTCUTS },
 };

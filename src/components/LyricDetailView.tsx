@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   Heart,
@@ -7,16 +7,18 @@ import {
   Play,
   Repeat,
   Repeat1,
+  RotateCcw,
   Shuffle,
   SkipBack,
   SkipForward,
+  SlidersHorizontal,
 } from 'lucide-react';
 import logo from '../assets/logo.png';
 import { useAmbientCover } from '../hooks/useAmbientCover';
 import { resolveAssetUrl } from '../services/tauriBridge';
 import type { PlayMode, Track } from '../types/music';
 import { formatTime } from '../utils/format';
-import { buildKaraokeSegments, type LyricLine, type ParsedLyrics } from '../utils/lrc';
+import { findActiveLyricIndex, type LyricLine, type LyricWord, type ParsedLyrics } from '../utils/lrc';
 import { CoverImage } from './CoverImage';
 
 const UNSUNG_COLOR = 'rgba(240, 228, 212, 0.34)';
@@ -24,42 +26,48 @@ const SUNG_COLOR = '#fae09e';
 const SUNG_SHADOW = '0 0 14px rgba(244, 198, 92, 0.36)';
 
 interface KaraokeLineProps {
-  line: LyricLine;
+  words: LyricWord[];
   audioRef: React.RefObject<HTMLAudioElement | null>;
   isPlaying: boolean;
   currentTime: number;
-  trackDuration: number;
+  lyricOffsetMs: number;
 }
 
 /**
- * Zero-React-rerender 60fps Kugou-style karaoke line.
- * Updates ONLY the 1–2 currently sweeping character DOM nodes via refs inside rAF,
- * keeping LyricDetailView completely free of 60fps React reconciliation overhead.
+ * Zero-React-rerender 60fps Enhanced LRC karaoke sweep.
+ * Strictly driven by official `<mm:ss.xx>` WordSpan `[start, end]` bounds.
+ * Updates ONLY the 1–2 currently sweeping word spans directly via DOM refs.
  */
 const KaraokeLine: React.FC<KaraokeLineProps> = React.memo(
-  ({ line, audioRef, isPlaying, currentTime, trackDuration }) => {
-    const segments = useMemo(
-      () => buildKaraokeSegments(line, trackDuration),
-      [line, trackDuration],
-    );
+  ({ words, audioRef, isPlaying, currentTime, lyricOffsetMs }) => {
     const spanRefs = useRef<Array<HTMLSpanElement | null>>([]);
-    // State cache per character: -1 uninitialized, 0 unsung, 1 sweeping, 2 sung
-    const charStateRef = useRef<Int8Array>(new Int8Array(0));
+    // State cache per span: -1 uninitialized, 0 unsung, 1 sweeping, 2 sung
+    const spanStateRef = useRef<Int8Array>(new Int8Array(0));
+    const offsetSecRef = useRef(lyricOffsetMs / 1000);
+    offsetSecRef.current = lyricOffsetMs / 1000;
 
     const paintAtTime = useCallback(
-      (t: number) => {
-        if (charStateRef.current.length !== segments.length) {
-          charStateRef.current = new Int8Array(segments.length).fill(-1);
+      (rawAudioTime: number) => {
+        const t = rawAudioTime + offsetSecRef.current;
+        if (spanStateRef.current.length !== words.length) {
+          spanStateRef.current = new Int8Array(words.length).fill(-1);
         }
-        const states = charStateRef.current;
+        const states = spanStateRef.current;
 
-        for (let i = 0; i < segments.length; i++) {
+        for (let i = 0; i < words.length; i++) {
+          const seg = words[i];
+          if (seg.isPauseSpace) continue;
+
           const el = spanRefs.current[i];
           if (!el) continue;
 
-          const seg = segments[i];
-          const span = Math.max(0.05, seg.end - seg.start);
-          const ratio = (t - seg.start) / span;
+          const span = seg.end - seg.start;
+          let ratio: number;
+          if (span <= 0.001) {
+            ratio = t >= seg.start ? 1 : 0;
+          } else {
+            ratio = (t - seg.start) / span;
+          }
 
           if (ratio >= 0.999) {
             if (states[i] !== 2) {
@@ -83,7 +91,7 @@ const KaraokeLine: React.FC<KaraokeLineProps> = React.memo(
             }
           } else {
             const pct = +(ratio * 100).toFixed(1);
-            const featherEnd = Math.min(100, +(pct + 10).toFixed(1));
+            const featherEnd = Math.min(100, +(pct + 8).toFixed(1));
             el.style.textShadow = '';
             el.style.color = 'transparent';
             el.style.webkitTextFillColor = 'transparent';
@@ -94,14 +102,14 @@ const KaraokeLine: React.FC<KaraokeLineProps> = React.memo(
           }
         }
       },
-      [segments],
+      [words],
     );
 
-    // Paint immediately on mount, seek, or pause
+    // Paint immediately on mount, seek, pause, or offset adjustment
     useEffect(() => {
-      charStateRef.current = new Int8Array(segments.length).fill(-1);
+      spanStateRef.current = new Int8Array(words.length).fill(-1);
       paintAtTime(audioRef.current?.currentTime ?? currentTime);
-    }, [segments, currentTime, audioRef, paintAtTime]);
+    }, [words, currentTime, lyricOffsetMs, audioRef, paintAtTime]);
 
     // 60fps direct DOM sweep while playing (zero React setState!)
     useEffect(() => {
@@ -119,17 +127,21 @@ const KaraokeLine: React.FC<KaraokeLineProps> = React.memo(
 
     return (
       <span className="inline whitespace-pre-wrap">
-        {segments.map((seg, idx) => (
-          <span
-            key={idx}
-            ref={(node) => {
-              spanRefs.current[idx] = node;
-            }}
-            style={{ color: UNSUNG_COLOR }}
-          >
-            {seg.text}
-          </span>
-        ))}
+        {words.map((seg, idx) =>
+          seg.isPauseSpace ? (
+            <span key={idx}>{seg.text}</span>
+          ) : (
+            <span
+              key={idx}
+              ref={(node) => {
+                spanRefs.current[idx] = node;
+              }}
+              style={{ color: UNSUNG_COLOR }}
+            >
+              {seg.text}
+            </span>
+          ),
+        )}
       </span>
     );
   },
@@ -141,10 +153,11 @@ interface LyricRowProps {
   synced: boolean;
   isActive: boolean;
   showTimestamp: boolean;
+  showTranslation: boolean;
   audioRef: React.RefObject<HTMLAudioElement | null>;
   isPlaying: boolean;
   currentTime: number;
-  trackDuration: number;
+  lyricOffsetMs: number;
   onSelect: (time: number) => void;
 }
 
@@ -155,76 +168,85 @@ const LyricRow: React.FC<LyricRowProps> = React.memo(
     synced,
     isActive,
     showTimestamp,
+    showTranslation,
     audioRef,
     isPlaying,
     currentTime,
-    trackDuration,
+    lyricOffsetMs,
     onSelect,
-  }) => (
-    <button
-      id={`lyric-line-${idx}`}
-      type="button"
-      disabled={!synced}
-      onClick={() => {
-        if (synced) onSelect(line.time);
-      }}
-      className={`group w-full text-center md:text-left px-4 py-2.5 rounded-2xl transition-colors duration-200 block ${
-        synced ? 'cursor-pointer hover:bg-[#d49b38]/8' : 'cursor-default'
-      }`}
-    >
-      <div className="flex items-baseline justify-center md:justify-start gap-3">
-        {synced && showTimestamp && (
-          <span
-            className={`hidden md:inline-block w-11 text-[11px] font-mono tabular-nums shrink-0 transition-opacity duration-200 ${
-              isActive
-                ? 'text-[#f4d382]/90 opacity-100'
-                : 'text-[#8c7b66] opacity-0 group-hover:opacity-100'
-            }`}
-          >
-            {formatTime(line.time)}
-          </span>
-        )}
-        <div
-          className={`flex-1 origin-center md:origin-left transition-transform duration-300 ease-out ${
-            isActive ? 'scale-[1.09]' : 'scale-100'
-          }`}
-        >
-          <p
-            className={`font-display font-bold leading-snug text-[21px] lg:text-[26px] transition-colors duration-200 ${
-              isActive
-                ? 'text-[#fae09e]'
-                : synced
-                  ? 'text-[#d6c7b4]/35 group-hover:text-[#f5efe6]/75'
-                  : 'text-[#ece1d2]/80'
-            }`}
-          >
-            {isActive ? (
-              <KaraokeLine
-                line={line}
-                audioRef={audioRef}
-                isPlaying={isPlaying}
-                currentTime={currentTime}
-                trackDuration={trackDuration}
-              />
-            ) : (
-              line.text
-            )}
-          </p>
-          {line.translation && (
-            <p
-              className={`mt-1.5 text-sm md:text-[15px] transition-colors duration-200 ${
+  }) => {
+    const hasWordSpans = Boolean(line.words && line.words.length > 0);
+    return (
+      <button
+        id={`lyric-line-${idx}`}
+        type="button"
+        disabled={!synced}
+        onClick={() => {
+          if (synced) onSelect(line.time);
+        }}
+        className={`group w-full text-center md:text-left px-4 py-2.5 rounded-2xl transition-colors duration-200 block ${
+          synced ? 'cursor-pointer hover:bg-[#d49b38]/8' : 'cursor-default'
+        }`}
+      >
+        <div className="flex items-baseline justify-center md:justify-start gap-3">
+          {synced && showTimestamp && (
+            <span
+              className={`hidden md:inline-block w-11 text-[11px] font-mono tabular-nums shrink-0 transition-opacity duration-200 ${
                 isActive
-                  ? 'text-[#e3bb69]'
-                  : 'text-[#a6947e]/35 group-hover:text-[#c7b396]/70'
+                  ? 'text-[#f4d382]/90 opacity-100'
+                  : 'text-[#8c7b66] opacity-0 group-hover:opacity-100'
               }`}
             >
-              {line.translation}
-            </p>
+              {formatTime(line.time)}
+            </span>
           )}
+          <div
+            className={`flex-1 origin-center md:origin-left transition-transform duration-300 ease-out ${
+              isActive ? 'scale-[1.09]' : 'scale-100'
+            }`}
+          >
+            <p
+              className={`font-display font-bold leading-snug text-[21px] lg:text-[26px] transition-colors duration-200 ${
+                isActive
+                  ? 'text-[#fae09e]'
+                  : synced
+                    ? 'text-[#d6c7b4]/35 group-hover:text-[#f5efe6]/75'
+                    : 'text-[#ece1d2]/80'
+              }`}
+              style={
+                isActive && !hasWordSpans
+                  ? { textShadow: '0 0 18px rgba(244, 198, 92, 0.34)' }
+                  : undefined
+              }
+            >
+              {isActive && hasWordSpans ? (
+                <KaraokeLine
+                  words={line.words!}
+                  audioRef={audioRef}
+                  isPlaying={isPlaying}
+                  currentTime={currentTime}
+                  lyricOffsetMs={lyricOffsetMs}
+                />
+              ) : (
+                line.text
+              )}
+            </p>
+            {showTranslation && line.translation && (
+              <p
+                className={`mt-1.5 text-sm md:text-[15px] transition-colors duration-200 ${
+                  isActive
+                    ? 'text-[#e3bb69]'
+                    : 'text-[#a6947e]/35 group-hover:text-[#c7b396]/70'
+                }`}
+              >
+                {line.translation}
+              </p>
+            )}
+          </div>
         </div>
-      </div>
-    </button>
-  ),
+      </button>
+    );
+  },
 );
 
 interface LyricDetailViewProps {
@@ -239,6 +261,10 @@ interface LyricDetailViewProps {
   progressPercent: number;
   isFavorite: boolean;
   showLyricTimestamps: boolean;
+  showLyricTranslation: boolean;
+  onToggleLyricTranslation: () => void;
+  lyricOffsetMs: number;
+  onChangeLyricOffsetMs: (nextMs: number) => void;
   parsedLyrics: ParsedLyrics;
   activeLyricIdx: number;
   lyricsLoading: boolean;
@@ -254,6 +280,11 @@ interface LyricDetailViewProps {
   onOpenQueue: () => void;
 }
 
+function formatOffsetLabel(ms: number): string {
+  if (ms === 0) return '0 ms';
+  return `${ms > 0 ? '+' : ''}${ms} ms`;
+}
+
 export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
   isOpen,
   onClose,
@@ -266,8 +297,12 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
   progressPercent,
   isFavorite,
   showLyricTimestamps,
+  showLyricTranslation,
+  onToggleLyricTranslation,
+  lyricOffsetMs,
+  onChangeLyricOffsetMs,
   parsedLyrics,
-  activeLyricIdx,
+  activeLyricIdx: fallbackActiveIdx,
   lyricsLoading,
   onTogglePlay,
   onPrev,
@@ -280,15 +315,44 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
   onToggleFavorite,
   onOpenQueue,
 }) => {
-  // Unmount heavy full-screen DOM when completely closed so main view resizing stays 60fps
   const [shouldRender, setShouldRender] = useState(isOpen);
   const [visible, setVisible] = useState(isOpen);
+  const [isOffsetOpen, setIsOffsetOpen] = useState(false);
+  const [activeLyricIdx, setActiveLyricIdx] = useState(fallbackActiveIdx);
+
   const coverUrl = resolveAssetUrl(currentTrack?.coverPath);
   const ambientUrl = useAmbientCover(shouldRender ? coverUrl : undefined);
 
   const lyricsContainerRef = useRef<HTMLDivElement | null>(null);
+  const offsetPanelRef = useRef<HTMLDivElement | null>(null);
   const manualScrollUntilRef = useRef(0);
   const scrollRafRef = useRef(0);
+
+  // Keep in sync immediately on seek / pause / track change / offset change
+  useEffect(() => {
+    setActiveLyricIdx(fallbackActiveIdx);
+  }, [fallbackActiveIdx]);
+
+  // 60fps precision line-switch watcher: eliminates HTML5 <audio> ~250ms onTimeUpdate lag
+  // that caused the first character of a new line to jump. Only calls setState when line index actually changes!
+  useEffect(() => {
+    if (!isOpen || !isPlaying || !parsedLyrics.synced || parsedLyrics.lines.length === 0) return;
+    let rafId = 0;
+    const offsetSec = lyricOffsetMs / 1000;
+    const lines = parsedLyrics.lines;
+
+    const watchLine = () => {
+      const audio = audioRef.current;
+      if (audio) {
+        const nextIdx = findActiveLyricIndex(lines, audio.currentTime + offsetSec);
+        setActiveLyricIdx((prev) => (prev === nextIdx ? prev : nextIdx));
+      }
+      rafId = window.requestAnimationFrame(watchLine);
+    };
+
+    rafId = window.requestAnimationFrame(watchLine);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [isOpen, isPlaying, parsedLyrics, lyricOffsetMs, audioRef]);
 
   useEffect(() => {
     if (isOpen) {
@@ -297,9 +361,21 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
       return () => window.cancelAnimationFrame(id);
     }
     setVisible(false);
+    setIsOffsetOpen(false);
     const timer = window.setTimeout(() => setShouldRender(false), 320);
     return () => window.clearTimeout(timer);
   }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOffsetOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (offsetPanelRef.current && !offsetPanelRef.current.contains(e.target as Node)) {
+        setIsOffsetOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', handleOutside);
+    return () => window.removeEventListener('mousedown', handleOutside);
+  }, [isOffsetOpen]);
 
   const stopScrollAnim = useCallback(() => {
     if (scrollRafRef.current) {
@@ -308,7 +384,6 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
     }
   }, []);
 
-  // Interruptible cubic-ease-out scrollTop animator (far smoother than WebKitGTK scrollIntoView)
   const scrollToActiveLine = useCallback(
     (idx: number, instant = false) => {
       const container = lyricsContainerRef.current;
@@ -341,7 +416,6 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
       const step = (now: number) => {
         const elapsed = now - startTs;
         const p = Math.min(1, elapsed / animDuration);
-        // Cubic ease-out
         const eased = 1 - Math.pow(1 - p, 3);
         container.scrollTop = startTop + delta * eased;
         if (p < 1) {
@@ -356,7 +430,6 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
     [stopScrollAnim],
   );
 
-  // Snap to active line right when opening detail view
   useEffect(() => {
     if (!visible || !parsedLyrics.synced || activeLyricIdx < 0) return;
     const id = window.requestAnimationFrame(() => scrollToActiveLine(activeLyricIdx, true));
@@ -364,7 +437,6 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, currentTrack?.id]);
 
-  // Smoothly scroll when active lyric line advances
   useEffect(() => {
     if (!visible || !parsedLyrics.synced || activeLyricIdx < 0) return;
     if (Date.now() < manualScrollUntilRef.current) return;
@@ -381,9 +453,11 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
   const handleSelectLyric = useCallback(
     (time: number) => {
       manualScrollUntilRef.current = 0;
-      onSeekLyric(time);
+      // Seek to audio time matching this lyric timestamp under current clock offset
+      const targetAudioSec = Math.max(0, time - lyricOffsetMs / 1000);
+      onSeekLyric(targetAudioSec);
     },
-    [onSeekLyric],
+    [lyricOffsetMs, onSeekLyric],
   );
 
   if (!shouldRender) return null;
@@ -396,7 +470,7 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
           : 'translate-y-8 opacity-0 pointer-events-none'
       }`}
     >
-      {/* 离屏预模糊氛围底图（零实时 CSS blur 滤镜开销） */}
+      {/* 离屏预模糊氛围底图 */}
       {ambientUrl ? (
         <img
           src={ambientUrl}
@@ -429,12 +503,107 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
               {currentTrack && (
                 <p className="text-[11px] text-[#9e8d77]">
                   {currentTrack.album} · {currentTrack.format}
+                  {parsedLyrics.hasEnhancedWords ? ' · 逐字歌词' : ''}
                 </p>
               )}
             </div>
           </div>
 
           <div className="flex items-center gap-2">
+            {/* 双语翻译一键开关（仅含译文的歌曲显示） */}
+            {parsedLyrics.hasTranslations && (
+              <button
+                type="button"
+                onClick={onToggleLyricTranslation}
+                title={showLyricTranslation ? '隐藏中文翻译' : '显示中文翻译'}
+                className={`px-3 py-2 rounded-full border text-xs font-medium transition-colors cursor-pointer ${
+                  showLyricTranslation
+                    ? 'bg-[#d49b38]/20 border-[#d49b38]/45 text-[#fae4a5]'
+                    : 'bg-white/5 hover:bg-[#d49b38]/12 border-[#d49b38]/15 text-[#8c7b66] hover:text-[#d4c4b0]'
+                }`}
+              >
+                译
+              </button>
+            )}
+
+            {/* 全局音频缓冲延迟微调（适配蓝牙/PipeWire/DAC） */}
+            <div ref={offsetPanelRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setIsOffsetOpen((v) => !v)}
+                title="歌词时钟偏移微调（适配蓝牙/音频缓冲延迟）"
+                className={`flex items-center gap-1.5 px-3 py-2 rounded-full border text-xs transition-colors cursor-pointer ${
+                  isOffsetOpen || lyricOffsetMs !== 0
+                    ? 'bg-[#d49b38]/18 border-[#d49b38]/40 text-[#fae4a5]'
+                    : 'bg-white/5 hover:bg-[#d49b38]/15 border-[#d49b38]/15 text-[#d4c4b0] hover:text-[#fae4a5]'
+                }`}
+              >
+                <SlidersHorizontal size={14} />
+                {lyricOffsetMs !== 0 && (
+                  <span className="font-mono tabular-nums text-[11px]">
+                    {formatOffsetLabel(lyricOffsetMs)}
+                  </span>
+                )}
+              </button>
+
+              {isOffsetOpen && (
+                <div className="absolute right-0 mt-2 w-72 p-4 rounded-2xl nanmu-panel z-50 border border-[#d49b38]/28 shadow-[0_18px_42px_rgba(0,0,0,0.82)] space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-[#fae4a5]">
+                      歌词延迟校准
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onChangeLyricOffsetMs(0)}
+                      disabled={lyricOffsetMs === 0}
+                      className="flex items-center gap-1 text-[11px] text-[#a99883] hover:text-[#fae4a5] disabled:opacity-35 cursor-pointer"
+                    >
+                      <RotateCcw size={11} />
+                      重置
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onChangeLyricOffsetMs(lyricOffsetMs - 200)}
+                      className="px-2 py-1.5 rounded-lg bg-white/5 hover:bg-[#d49b38]/18 text-[11px] font-mono text-[#d8cab8] cursor-pointer"
+                    >
+                      -200
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onChangeLyricOffsetMs(lyricOffsetMs - 50)}
+                      className="px-2 py-1.5 rounded-lg bg-white/5 hover:bg-[#d49b38]/18 text-[11px] font-mono text-[#d8cab8] cursor-pointer"
+                    >
+                      -50
+                    </button>
+                    <span className="flex-1 text-center text-xs font-mono tabular-nums font-semibold text-[#f4d382]">
+                      {formatOffsetLabel(lyricOffsetMs)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onChangeLyricOffsetMs(lyricOffsetMs + 50)}
+                      className="px-2 py-1.5 rounded-lg bg-white/5 hover:bg-[#d49b38]/18 text-[11px] font-mono text-[#d8cab8] cursor-pointer"
+                    >
+                      +50
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onChangeLyricOffsetMs(lyricOffsetMs + 200)}
+                      className="px-2 py-1.5 rounded-lg bg-white/5 hover:bg-[#d49b38]/18 text-[11px] font-mono text-[#d8cab8] cursor-pointer"
+                    >
+                      +200
+                    </button>
+                  </div>
+
+                  <p className="text-[11px] text-[#8f7e69] leading-relaxed">
+                    正值使歌词提前、负值使歌词延后，用于补偿蓝牙耳机或系统音频缓冲延迟。
+                  </p>
+                </div>
+              )}
+            </div>
+
             <button
               onClick={onOpenQueue}
               title="播放队列"
@@ -457,7 +626,6 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
           {/* 左侧：黑金封面展示 */}
           <div className="w-full max-w-[280px] md:w-[300px] lg:w-[380px] lg:max-w-[380px] shrink-0 flex flex-col items-center md:items-start">
             <div className="relative w-full aspect-square">
-              {/* 纯渐变氛围光环（替代高开销 blur-2xl） */}
               <div
                 className={`absolute -inset-8 rounded-full pointer-events-none transition-opacity duration-500 ${
                   isPlaying ? 'opacity-100' : 'opacity-25'
@@ -512,7 +680,7 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
             </div>
           </div>
 
-          {/* 右侧：丝滑滚屏 + 零重渲染 60fps 逐字金丝高光歌词 */}
+          {/* 右侧：丝滑滚屏 + 增强型逐字金丝扫色（无逐字标签时优雅整行柔亮） */}
           <div
             ref={lyricsContainerRef}
             onWheel={pauseAutoScroll}
@@ -550,10 +718,11 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
                     synced={parsedLyrics.synced}
                     isActive={parsedLyrics.synced && activeLyricIdx === idx}
                     showTimestamp={showLyricTimestamps}
+                    showTranslation={showLyricTranslation}
                     audioRef={audioRef}
                     isPlaying={isPlaying}
                     currentTime={currentTime}
-                    trackDuration={duration}
+                    lyricOffsetMs={lyricOffsetMs}
                     onSelect={handleSelectLyric}
                   />
                 ))}
