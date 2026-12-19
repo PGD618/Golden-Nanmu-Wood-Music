@@ -115,11 +115,12 @@ export function useSettings({ actionsRef, notify }: UseSettingsOptions) {
 
   // Listen for Wayland Portal global shortcut activation & trigger change events
   useEffect(() => {
+    let disposed = false;
     let unlistenAction: (() => void) | null = null;
     let unlistenUpdated: (() => void) | null = null;
 
     const setupListeners = async () => {
-      unlistenAction = await listenGlobalShortcutAction((actionId) => {
+      const actionUnlisten = await listenGlobalShortcutAction((actionId) => {
         if (
           actionId === 'playPause' ||
           actionId === 'next' ||
@@ -130,18 +131,29 @@ export function useSettings({ actionsRef, notify }: UseSettingsOptions) {
           triggerAction(actionId);
         }
       });
+      if (disposed) {
+        actionUnlisten?.();
+        return;
+      }
+      unlistenAction = actionUnlisten;
 
-      unlistenUpdated = await listenWaylandShortcutsUpdated((triggers) => {
+      const updatedUnlisten = await listenWaylandShortcutsUpdated((triggers) => {
         setShortcutEnv((prev) => ({
           ...prev,
           portalBound: Object.keys(triggers).length > 0,
           boundTriggers: triggers,
         }));
       });
+      if (disposed) {
+        updatedUnlisten?.();
+        return;
+      }
+      unlistenUpdated = updatedUnlisten;
     };
 
     void setupListeners();
     return () => {
+      disposed = true;
       unlistenAction?.();
       unlistenUpdated?.();
     };

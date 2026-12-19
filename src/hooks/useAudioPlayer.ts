@@ -49,22 +49,37 @@ export function useAudioPlayer({
   const pendingSeekRef = useRef<number | null>(null);
   const historyRef = useRef<string[]>([]);
   const lastPersistTimeRef = useRef(0);
-  const fadeRafRef = useRef(0);
+  const fadeTimerRef = useRef<number | null>(null);
   const fadeTokenRef = useRef(0);
+  const activeFadeFlushRef = useRef<(() => void) | null>(null);
+  const fadingOutToPauseRef = useRef(false);
   const fadingOutEndRef = useRef(false);
   const fadeDurationRef = useRef(fadeDurationMs);
   fadeDurationRef.current = fadeDurationMs;
   const targetVolumeRef = useRef(muted ? 0 : volume);
   targetVolumeRef.current = muted ? 0 : volume;
 
+  const isWindowHidden = () =>
+    typeof document !== 'undefined' &&
+    (document.hidden || document.visibilityState === 'hidden');
+
   const cancelFade = useCallback(() => {
     fadeTokenRef.current += 1;
-    if (fadeRafRef.current) {
-      window.cancelAnimationFrame(fadeRafRef.current);
-      fadeRafRef.current = 0;
+    fadingOutToPauseRef.current = false;
+    activeFadeFlushRef.current = null;
+    if (fadeTimerRef.current !== null) {
+      window.clearInterval(fadeTimerRef.current);
+      fadeTimerRef.current = null;
     }
   }, []);
 
+  /**
+   * Drive smooth cosine volume ramps using wall-clock `setInterval` instead of
+   * `requestAnimationFrame`. On Linux Wayland / tray-hidden WebKitGTK windows,
+   * `rAF` is suspended completely when the surface is occluded or hidden, which
+   * previously stalled background global pause callbacks and left next-track
+   * fade-ins stuck at volume 0 until the window regained visibility.
+   */
   const animateVolume = useCallback(
     (from: number, to: number, durationMs: number, onComplete?: () => void) => {
       cancelFade();
@@ -75,36 +90,58 @@ export function useAudioPlayer({
       }
       const clampedFrom = Math.max(0, Math.min(1, from));
       const clampedTo = Math.max(0, Math.min(1, to));
-      if (durationMs <= 16 || Math.abs(clampedFrom - clampedTo) < 0.005) {
+      if (isWindowHidden() || durationMs <= 16 || Math.abs(clampedFrom - clampedTo) < 0.005) {
         audio.volume = clampedTo;
         onComplete?.();
         return;
       }
 
       const token = fadeTokenRef.current;
-      const startTs = performance.now();
+      const startTs = Date.now();
       audio.volume = clampedFrom;
 
-      const step = (now: number) => {
+      const finish = () => {
         if (token !== fadeTokenRef.current) return;
-        const p = Math.min(1, (now - startTs) / durationMs);
+        if (fadeTimerRef.current !== null) {
+          window.clearInterval(fadeTimerRef.current);
+          fadeTimerRef.current = null;
+        }
+        activeFadeFlushRef.current = null;
+        audio.volume = clampedTo;
+        onComplete?.();
+      };
+
+      activeFadeFlushRef.current = finish;
+
+      const tick = () => {
+        if (token !== fadeTokenRef.current) return;
+        const p = Math.min(1, (Date.now() - startTs) / durationMs);
         const eased = 0.5 - 0.5 * Math.cos(Math.PI * p);
         audio.volume = clampedFrom + (clampedTo - clampedFrom) * eased;
-        if (p < 1) {
-          fadeRafRef.current = window.requestAnimationFrame(step);
-        } else {
-          fadeRafRef.current = 0;
-          audio.volume = clampedTo;
-          onComplete?.();
+        if (p >= 1 || isWindowHidden()) {
+          finish();
         }
       };
 
-      fadeRafRef.current = window.requestAnimationFrame(step);
+      fadeTimerRef.current = window.setInterval(tick, 16);
     },
     [cancelFade],
   );
 
-  useEffect(() => cancelFade, [cancelFade]);
+  // If the window gets hidden to tray / minimized mid-fade, flush immediately so
+  // audio.volume never stalls at 0 and pending pause/switch callbacks complete right away.
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (isWindowHidden() && activeFadeFlushRef.current) {
+        activeFadeFlushRef.current();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      cancelFade();
+    };
+  }, [cancelFade]);
 
   const currentIdx = useMemo(
     () => (currentTrackId ? queue.findIndex((t) => t.id === currentTrackId) : -1),
@@ -277,10 +314,15 @@ export function useAudioPlayer({
       const fadeMs = fadeDurationRef.current;
       const targetVol = targetVolumeRef.current;
       const shouldFadeOutPrev =
-        fadeMs > 0 && !audio.paused && audio.volume > 0.02 && Boolean(audio.src);
+        fadeMs > 0 &&
+        !isWindowHidden() &&
+        !audio.paused &&
+        audio.volume > 0.02 &&
+        Boolean(audio.src);
 
       const startTrack = () => {
         fadingOutEndRef.current = false;
+        fadingOutToPauseRef.current = false;
         pendingSeekRef.current = null;
         setCurrentTrackId(track.id);
         setCurrentTime(0);
@@ -290,11 +332,12 @@ export function useAudioPlayer({
         audio.load();
         const freshTarget = targetVolumeRef.current;
         const freshFadeMs = fadeDurationRef.current;
-        audio.volume = freshFadeMs > 0 && freshTarget > 0 ? 0 : freshTarget;
+        const shouldFadeIn = freshFadeMs > 0 && freshTarget > 0 && !isWindowHidden();
+        audio.volume = shouldFadeIn ? 0 : freshTarget;
         audio
           .play()
           .then(() => {
-            if (freshFadeMs > 0 && freshTarget > 0) {
+            if (shouldFadeIn && !isWindowHidden()) {
               animateVolume(0, freshTarget, freshFadeMs);
             } else {
               audio.volume = freshTarget;
@@ -348,20 +391,22 @@ export function useAudioPlayer({
     const fadeMs = fadeDurationRef.current;
     const targetVol = targetVolumeRef.current;
 
-    if (audio.paused) {
+    if (audio.paused || fadingOutToPauseRef.current) {
       if (!audio.src) {
         loadAndPlay(currentTrack, false);
         return;
       }
+      const startVol = fadingOutToPauseRef.current ? audio.volume : 0;
       cancelFade();
       fadingOutEndRef.current = false;
       const inMs = Math.min(fadeMs, 320);
-      audio.volume = inMs > 0 && targetVol > 0 ? 0 : targetVol;
+      const shouldFadeIn = inMs > 0 && targetVol > 0 && !isWindowHidden();
+      audio.volume = shouldFadeIn ? startVol : targetVol;
       audio
         .play()
         .then(() => {
-          if (inMs > 0 && targetVol > 0) {
-            animateVolume(0, targetVol, inMs);
+          if (shouldFadeIn && !isWindowHidden()) {
+            animateVolume(startVol, targetVol, inMs);
           } else {
             audio.volume = targetVol;
           }
@@ -373,8 +418,10 @@ export function useAudioPlayer({
         });
     } else {
       const outMs = Math.min(fadeMs, 240);
-      if (outMs > 0 && audio.volume > 0.01) {
+      if (outMs > 0 && !isWindowHidden() && audio.volume > 0.01) {
+        fadingOutToPauseRef.current = true;
         animateVolume(audio.volume, 0, outMs, () => {
+          fadingOutToPauseRef.current = false;
           audio.pause();
           audio.volume = targetVolumeRef.current;
           persistSnapshot();
@@ -382,6 +429,7 @@ export function useAudioPlayer({
       } else {
         cancelFade();
         audio.pause();
+        audio.volume = targetVolumeRef.current;
         persistSnapshot();
       }
     }
@@ -397,12 +445,13 @@ export function useAudioPlayer({
           fadingOutEndRef.current = false;
           const freshTarget = targetVolumeRef.current;
           const freshFadeMs = fadeDurationRef.current;
+          const shouldFadeIn = freshFadeMs > 0 && freshTarget > 0 && !isWindowHidden();
           audio.currentTime = 0;
-          audio.volume = freshFadeMs > 0 && freshTarget > 0 ? 0 : freshTarget;
+          audio.volume = shouldFadeIn ? 0 : freshTarget;
           audio
             .play()
             .then(() => {
-              if (freshFadeMs > 0 && freshTarget > 0) {
+              if (shouldFadeIn && !isWindowHidden()) {
                 animateVolume(0, freshTarget, freshFadeMs);
               } else {
                 audio.volume = freshTarget;
@@ -584,6 +633,7 @@ export function useAudioPlayer({
       const remaining = audio.duration - t;
       if (
         fadeSec > 0 &&
+        !isWindowHidden() &&
         audio.duration > 6 &&
         remaining > 0.05 &&
         remaining <= fadeSec &&

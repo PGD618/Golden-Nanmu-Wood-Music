@@ -1,6 +1,6 @@
 {
   "productName": "金丝楠音乐",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "identifier": "com.jinsinan.music",
   "build": {
     "beforeDevCommand": "pnpm dev",
