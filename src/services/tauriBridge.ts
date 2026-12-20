@@ -16,7 +16,28 @@ import type {
 import { compareSemver } from '../utils/format';
 
 const STORAGE_PREFIX = 'nanmu_music_';
-let lazyStoreInstance: LazyStore | null = null;
+const LEGACY_STORE_FILE = '.settings.dat';
+
+export type StoreBucket = 'settings' | 'playback' | 'tracks';
+
+const STORE_FILES: Record<StoreBucket, string> = {
+  settings: 'settings.json',
+  playback: 'playback.json',
+  tracks: 'tracks_cache.json',
+};
+
+const storeInstances: Partial<Record<StoreBucket, LazyStore>> = {};
+let legacyStoreInstance: LazyStore | null = null;
+const migratedLegacyKeys = new Set<string>();
+
+export const TRUSTED_RELEASE_URL_PREFIX =
+  'https://github.com/PGD618/Golden-Nanmu-Wood-Music/';
+export const DEFAULT_RELEASES_URL =
+  'https://github.com/PGD618/Golden-Nanmu-Wood-Music/releases/latest';
+
+export function isTrustedReleaseUrl(url?: string | null): boolean {
+  return typeof url === 'string' && url.startsWith(TRUSTED_RELEASE_URL_PREFIX);
+}
 
 export interface MediaServerInfo {
   baseUrl: string;
@@ -60,22 +81,71 @@ export async function registerMediaPaths(
   }
 }
 
-function getStore(): LazyStore | null {
-  if (!isTauriRuntime()) return null;
-  if (!lazyStoreInstance) {
-    lazyStoreInstance = new LazyStore('.settings.dat');
+export async function setMediaScope(
+  dirPaths: string[],
+  filePaths?: string[],
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke('set_media_scope', { dirPaths, filePaths });
+  } catch (err) {
+    console.warn('更新媒体访问范围失败:', err);
   }
-  return lazyStoreInstance;
 }
 
-export async function storeGet<T>(key: string): Promise<T | null> {
-  const store = getStore();
+function resolveStoreBucket(key: string, explicit?: StoreBucket): StoreBucket {
+  if (explicit) return explicit;
+  if (key === 'playback_state_v1') return 'playback';
+  if (key === 'tracks_cache_v2') return 'tracks';
+  return 'settings';
+}
+
+function getStore(bucket: StoreBucket): LazyStore | null {
+  if (!isTauriRuntime()) return null;
+  if (!storeInstances[bucket]) {
+    storeInstances[bucket] = new LazyStore(STORE_FILES[bucket]);
+  }
+  return storeInstances[bucket]!;
+}
+
+function getLegacyStore(): LazyStore | null {
+  if (!isTauriRuntime()) return null;
+  if (!legacyStoreInstance) {
+    legacyStoreInstance = new LazyStore(LEGACY_STORE_FILE);
+  }
+  return legacyStoreInstance;
+}
+
+export async function storeGet<T>(key: string, bucket?: StoreBucket): Promise<T | null> {
+  const resolvedBucket = resolveStoreBucket(key, bucket);
+  const store = getStore(resolvedBucket);
   if (store) {
     try {
       const val = await store.get<T>(key);
-      return val ?? null;
+      if (val !== undefined && val !== null) {
+        return val;
+      }
+
+      // One-time transparent migration from legacy monolithic `.settings.dat`
+      if (!migratedLegacyKeys.has(key)) {
+        migratedLegacyKeys.add(key);
+        const legacy = getLegacyStore();
+        if (legacy) {
+          try {
+            const legacyVal = await legacy.get<T>(key);
+            if (legacyVal !== undefined && legacyVal !== null) {
+              await store.set(key, legacyVal);
+              await store.save();
+              return legacyVal;
+            }
+          } catch {
+            // ignore missing legacy store on fresh installs
+          }
+        }
+      }
+      return null;
     } catch (err) {
-      console.error(`[storeGet:${key}]`, err);
+      console.error(`[storeGet:${resolvedBucket}:${key}]`, err);
       return null;
     }
   }
@@ -87,14 +157,20 @@ export async function storeGet<T>(key: string): Promise<T | null> {
   }
 }
 
-export async function storeSet<T>(key: string, value: T): Promise<void> {
-  const store = getStore();
+export async function storeSet<T>(
+  key: string,
+  value: T,
+  bucket?: StoreBucket,
+): Promise<void> {
+  const resolvedBucket = resolveStoreBucket(key, bucket);
+  const store = getStore(resolvedBucket);
   if (store) {
     try {
+      migratedLegacyKeys.add(key);
       await store.set(key, value);
       await store.save();
     } catch (err) {
-      console.error(`[storeSet:${key}]`, err);
+      console.error(`[storeSet:${resolvedBucket}:${key}]`, err);
     }
     return;
   }
@@ -105,7 +181,10 @@ export async function storeSet<T>(key: string, value: T): Promise<void> {
   }
 }
 
-export function resolveAssetUrl(pathOrUrl?: string | null): string | undefined {
+export function resolveAssetUrl(
+  pathOrUrl?: string | null,
+  revision?: number,
+): string | undefined {
   if (!pathOrUrl) return undefined;
   if (
     pathOrUrl.startsWith('data:') ||
@@ -118,9 +197,10 @@ export function resolveAssetUrl(pathOrUrl?: string | null): string | undefined {
   }
   if (!isTauriRuntime()) return pathOrUrl;
   if (mediaServerInfo) {
+    const revSuffix = revision && revision > 0 ? `&rev=${revision}` : '';
     return `${mediaServerInfo.baseUrl}/media?token=${encodeURIComponent(
       mediaServerInfo.token,
-    )}&path=${encodeURIComponent(pathOrUrl)}`;
+    )}&path=${encodeURIComponent(pathOrUrl)}${revSuffix}`;
   }
   return convertFileSrc(pathOrUrl);
 }
@@ -203,11 +283,13 @@ export async function checkLatestRelease(currentVersion: string): Promise<Releas
     published_at?: string;
   };
   const latestTag = (data.tag_name || currentVersion).replace(/^v/i, '');
+  const safeReleaseUrl = isTrustedReleaseUrl(data.html_url)
+    ? data.html_url!
+    : DEFAULT_RELEASES_URL;
   return {
     latestVersion: latestTag,
     hasUpdate: compareSemver(latestTag, currentVersion) > 0,
-    releaseUrl:
-      data.html_url || 'https://github.com/PGD618/Golden-Nanmu-Wood-Music/releases/latest',
+    releaseUrl: safeReleaseUrl,
     publishedAt: data.published_at,
   };
 }

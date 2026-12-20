@@ -26,7 +26,18 @@ function makeArtSvg(bg1: string, bg2: string, accent: string, title: string, sea
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
 
-/** Generate a tiny warm pentatonic WAV chime data URL so browser preview plays real audio */
+const activeDemoBlobUrls: string[] = [];
+
+export function revokeDemoTrackUrls(): void {
+  while (activeDemoBlobUrls.length > 0) {
+    const url = activeDemoBlobUrls.pop();
+    if (url) {
+      URL.revokeObjectURL(url);
+    }
+  }
+}
+
+/** Generate a tiny warm pentatonic WAV chime Blob URL so browser preview plays real audio without sync base64 overhead */
 function createPentatonicWav(notesHz: number[], totalSeconds = 12): string {
   const sampleRate = 11025;
   const numSamples = sampleRate * totalSeconds;
@@ -65,13 +76,14 @@ function createPentatonicWav(notesHz: number[], totalSeconds = 12): string {
     view.setInt16(44 + i * 2, Math.floor(sample * 32767), true);
   }
 
-  const bytes = new Uint8Array(buffer);
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
-  return `data:audio/wav;base64,${btoa(binary)}`;
+  const blob = new Blob([buffer], { type: 'audio/wav' });
+  const blobUrl = URL.createObjectURL(blob);
+  activeDemoBlobUrls.push(blobUrl);
+  return blobUrl;
 }
 
 export function createDemoTracks(): Track[] {
+  revokeDemoTrackUrls();
   return [
     {
       id: 'demo-nanmu-1',

@@ -1,13 +1,24 @@
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+
+const MAX_HEADER_BYTES: usize = 16 * 1024;
+const MAX_HEADER_LINES: usize = 64;
+const MAX_CONCURRENT_CONNECTIONS: usize = 64;
+
+const ALLOWED_ORIGINS: &[&str] = &[
+    "http://tauri.localhost",
+    "https://tauri.localhost",
+    "tauri://localhost",
+    "http://localhost:1420",
+];
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -39,6 +50,11 @@ impl AccessScope {
         }
     }
 
+    fn clear(&mut self) {
+        self.allowed_dirs.clear();
+        self.allowed_files.clear();
+    }
+
     fn is_allowed(&self, canonical_target: &Path) -> bool {
         if self.allowed_files.contains(canonical_target) {
             return true;
@@ -49,10 +65,43 @@ impl AccessScope {
     }
 }
 
+struct ConnectionGuard {
+    counter: Arc<AtomicUsize>,
+}
+
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn try_acquire_connection(counter: &Arc<AtomicUsize>, max: usize) -> Option<ConnectionGuard> {
+    let mut current = counter.load(Ordering::Acquire);
+    loop {
+        if current >= max {
+            return None;
+        }
+        match counter.compare_exchange_weak(
+            current,
+            current + 1,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => {
+                return Some(ConnectionGuard {
+                    counter: Arc::clone(counter),
+                });
+            }
+            Err(observed) => current = observed,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct MediaServer {
     port: u16,
     token: String,
+    cover_cache_dir: PathBuf,
     scope: Arc<RwLock<AccessScope>>,
 }
 
@@ -65,33 +114,61 @@ impl MediaServer {
             .map_err(|e| format!("无法获取媒体服务端口: {}", e))?
             .port();
 
-        let token = generate_session_token(port);
+        let token = generate_session_token()?;
+        let cover_dir_owned = cover_cache_dir.to_path_buf();
         let scope = Arc::new(RwLock::new(AccessScope::default()));
         {
             let mut guard = scope.write().unwrap_or_else(|e| e.into_inner());
-            guard.allow_dir(cover_cache_dir);
+            guard.allow_dir(&cover_dir_owned);
         }
 
         let thread_token = token.clone();
         let thread_scope = Arc::clone(&scope);
+        let active_connections = Arc::new(AtomicUsize::new(0));
 
         thread::Builder::new()
             .name("nanmu-media-server".to_string())
             .spawn(move || {
                 for incoming in listener.incoming() {
-                    let Ok(stream) = incoming else {
+                    let Ok(mut stream) = incoming else {
                         continue;
                     };
+                    let Some(conn_guard) =
+                        try_acquire_connection(&active_connections, MAX_CONCURRENT_CONNECTIONS)
+                    else {
+                        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                        let _ = write_simple_response(
+                            &mut stream,
+                            "503 Service Unavailable",
+                            None,
+                            "",
+                            b"Too Many Connections",
+                        );
+                        continue;
+                    };
+
                     let tok = thread_token.clone();
                     let sc = Arc::clone(&thread_scope);
-                    thread::spawn(move || {
-                        let _ = handle_connection(stream, &tok, &sc);
-                    });
+                    if thread::Builder::new()
+                        .name("nanmu-media-conn".to_string())
+                        .spawn(move || {
+                            let _guard = conn_guard;
+                            let _ = handle_connection(stream, &tok, &sc);
+                        })
+                        .is_err()
+                    {
+                        // conn_guard drops here and decrements the counter
+                    }
                 }
             })
             .map_err(|e| format!("无法创建媒体服务线程: {}", e))?;
 
-        Ok(Self { port, token, scope })
+        Ok(Self {
+            port,
+            token,
+            cover_cache_dir: cover_dir_owned,
+            scope,
+        })
     }
 
     pub fn info(&self) -> MediaServerInfo {
@@ -101,47 +178,63 @@ impl MediaServer {
         }
     }
 
-    pub fn allow_dirs<I, P>(&self, dirs: I)
+    /// Replace the entire allowed access scope (always keeping cover_cache_dir accessible).
+    pub fn set_scope<ID, PD, IF, PF>(&self, dirs: ID, files: IF)
     where
-        I: IntoIterator<Item = P>,
-        P: AsRef<Path>,
+        ID: IntoIterator<Item = PD>,
+        PD: AsRef<Path>,
+        IF: IntoIterator<Item = PF>,
+        PF: AsRef<Path>,
     {
         let mut guard = self.scope.write().unwrap_or_else(|e| e.into_inner());
+        guard.clear();
+        guard.allow_dir(&self.cover_cache_dir);
         for dir in dirs {
             guard.allow_dir(dir.as_ref());
         }
-    }
-
-    pub fn allow_files<I, P>(&self, files: I)
-    where
-        I: IntoIterator<Item = P>,
-        P: AsRef<Path>,
-    {
-        let mut guard = self.scope.write().unwrap_or_else(|e| e.into_inner());
         for file in files {
             guard.allow_file(file.as_ref());
         }
     }
+
+    /// Verify that an existing filesystem path resolves inside the active AccessScope.
+    pub fn is_path_allowed(&self, path: &Path) -> bool {
+        let Ok(canonical) = std::fs::canonicalize(path) else {
+            return false;
+        };
+        let guard = self.scope.read().unwrap_or_else(|e| e.into_inner());
+        guard.is_allowed(&canonical)
+    }
 }
 
-fn generate_session_token(port: u16) -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let pid = std::process::id();
-    let stack_addr = (&nanos as *const u128) as usize;
-    let mut hasher = Sha256::new();
-    hasher.update(nanos.to_le_bytes());
-    hasher.update(pid.to_le_bytes());
-    hasher.update(port.to_le_bytes());
-    hasher.update(stack_addr.to_le_bytes());
-    let digest = hasher.finalize();
-    let mut hex = String::with_capacity(32);
-    for byte in digest.iter().take(16) {
+/// Generate a 256-bit cryptographically secure random hex session token (64 hex chars).
+fn generate_session_token() -> Result<String, String> {
+    let mut bytes = [0u8; 32];
+    getrandom::getrandom(&mut bytes).map_err(|e| format!("无法生成安全会话令牌: {}", e))?;
+    let mut hex = String::with_capacity(64);
+    for byte in bytes {
         hex.push_str(&format!("{:02x}", byte));
     }
-    hex
+    Ok(hex)
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn resolve_allowed_origin(origin: Option<&str>) -> Option<&'static str> {
+    let raw = origin?.trim();
+    ALLOWED_ORIGINS
+        .iter()
+        .copied()
+        .find(|allowed| allowed.eq_ignore_ascii_case(raw))
 }
 
 fn percent_decode(input: &str) -> String {
@@ -186,27 +279,23 @@ fn parse_query_params(query: &str) -> (Option<String>, Option<String>) {
     (token, path)
 }
 
-fn mime_for_path(path: &Path) -> &'static str {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
+/// Strict allowlist of audio & raster cover image extensions served by `/media`.
+pub fn mime_for_path(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     match ext.as_str() {
-        "flac" => "audio/flac",
-        "mp3" => "audio/mpeg",
-        "wav" => "audio/wav",
-        "m4a" => "audio/mp4",
-        "aac" => "audio/aac",
-        "ogg" => "audio/ogg",
-        "opus" => "audio/opus",
-        "jpg" | "jpeg" => "image/jpeg",
-        "png" => "image/png",
-        "webp" => "image/webp",
-        "gif" => "image/gif",
-        "bmp" => "image/bmp",
-        "svg" => "image/svg+xml",
-        _ => "application/octet-stream",
+        "flac" => Some("audio/flac"),
+        "mp3" => Some("audio/mpeg"),
+        "wav" => Some("audio/wav"),
+        "m4a" => Some("audio/mp4"),
+        "aac" => Some("audio/aac"),
+        "ogg" => Some("audio/ogg"),
+        "opus" => Some("audio/opus"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "png" => Some("image/png"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        "bmp" => Some("image/bmp"),
+        _ => None,
     }
 }
 
@@ -250,18 +339,70 @@ fn parse_byte_range(header: &str, total_len: u64) -> Option<(u64, u64)> {
     Some((start, end))
 }
 
+enum HeaderReadError {
+    Io(std::io::Error),
+    TooLarge,
+}
+
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    remaining_budget: &mut usize,
+) -> Result<Option<String>, HeaderReadError> {
+    let mut line_bytes = Vec::new();
+    loop {
+        let available = reader.fill_buf().map_err(HeaderReadError::Io)?;
+        if available.is_empty() {
+            if line_bytes.is_empty() {
+                return Ok(None);
+            }
+            return Ok(Some(String::from_utf8_lossy(&line_bytes).into_owned()));
+        }
+
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if take > *remaining_budget {
+                return Err(HeaderReadError::TooLarge);
+            }
+            line_bytes.extend_from_slice(&available[..take]);
+            reader.consume(take);
+            *remaining_budget -= take;
+            return Ok(Some(String::from_utf8_lossy(&line_bytes).into_owned()));
+        }
+
+        let len = available.len();
+        if len > *remaining_budget {
+            return Err(HeaderReadError::TooLarge);
+        }
+        line_bytes.extend_from_slice(available);
+        reader.consume(len);
+        *remaining_budget -= len;
+    }
+}
+
+fn cors_headers(allowed_origin: Option<&'static str>) -> String {
+    match allowed_origin {
+        Some(origin) => format!(
+            "Access-Control-Allow-Origin: {origin}\r\n\
+             Vary: Origin\r\n\
+             Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n\
+             Access-Control-Allow-Headers: Range\r\n\
+             Access-Control-Expose-Headers: Content-Range, Content-Length, Accept-Ranges\r\n"
+        ),
+        None => "Vary: Origin\r\n".to_string(),
+    }
+}
+
 fn write_simple_response(
     stream: &mut TcpStream,
     status: &str,
+    allowed_origin: Option<&'static str>,
     extra_headers: &str,
     body: &[u8],
 ) -> std::io::Result<()> {
+    let cors = cors_headers(allowed_origin);
     let header = format!(
         "HTTP/1.1 {status}\r\n\
-         Access-Control-Allow-Origin: *\r\n\
-         Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n\
-         Access-Control-Allow-Headers: Range\r\n\
-         Access-Control-Expose-Headers: Content-Range, Content-Length, Accept-Ranges\r\n\
+         {cors}\
          {extra_headers}\
          Content-Length: {}\r\n\
          Connection: close\r\n\r\n",
@@ -283,53 +424,137 @@ fn handle_connection(
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
 
     let mut reader = BufReader::new(stream.try_clone()?);
-    let mut request_line = String::new();
-    if reader.read_line(&mut request_line)? == 0 {
-        return Ok(());
-    }
+    let mut header_budget = MAX_HEADER_BYTES;
+
+    let request_line = match read_bounded_line(&mut reader, &mut header_budget) {
+        Ok(Some(line)) => line,
+        Ok(None) => return Ok(()),
+        Err(HeaderReadError::TooLarge) => {
+            return write_simple_response(
+                &mut stream,
+                "431 Request Header Fields Too Large",
+                None,
+                "",
+                b"Header Too Large",
+            );
+        }
+        Err(HeaderReadError::Io(e)) => return Err(e),
+    };
 
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("");
     let target = parts.next().unwrap_or("");
 
     let mut range_header: Option<String> = None;
+    let mut origin_header: Option<String> = None;
+    let mut header_count = 0usize;
+
     loop {
-        let mut line = String::new();
-        let n = reader.read_line(&mut line)?;
-        if n == 0 || line == "\r\n" || line == "\n" {
+        let line = match read_bounded_line(&mut reader, &mut header_budget) {
+            Ok(Some(l)) => l,
+            Ok(None) => break,
+            Err(HeaderReadError::TooLarge) => {
+                return write_simple_response(
+                    &mut stream,
+                    "431 Request Header Fields Too Large",
+                    None,
+                    "",
+                    b"Header Too Large",
+                );
+            }
+            Err(HeaderReadError::Io(e)) => return Err(e),
+        };
+        if line == "\r\n" || line == "\n" {
             break;
+        }
+        header_count += 1;
+        if header_count > MAX_HEADER_LINES {
+            return write_simple_response(
+                &mut stream,
+                "431 Request Header Fields Too Large",
+                None,
+                "",
+                b"Too Many Headers",
+            );
         }
         if let Some((name, val)) = line.split_once(':') {
             if name.eq_ignore_ascii_case("range") {
                 range_header = Some(val.trim().to_string());
+            } else if name.eq_ignore_ascii_case("origin") {
+                origin_header = Some(val.trim().to_string());
             }
         }
     }
 
+    let allowed_origin = resolve_allowed_origin(origin_header.as_deref());
+
     if method == "OPTIONS" {
-        return write_simple_response(&mut stream, "204 No Content", "", b"");
+        if origin_header.is_some() && allowed_origin.is_none() {
+            return write_simple_response(
+                &mut stream,
+                "403 Forbidden",
+                None,
+                "",
+                b"Origin Not Allowed",
+            );
+        }
+        return write_simple_response(&mut stream, "204 No Content", allowed_origin, "", b"");
     }
 
     if method != "GET" && method != "HEAD" {
-        return write_simple_response(&mut stream, "405 Method Not Allowed", "", b"");
+        return write_simple_response(
+            &mut stream,
+            "405 Method Not Allowed",
+            allowed_origin,
+            "",
+            b"",
+        );
     }
 
     let (route, query) = target.split_once('?').unwrap_or((target, ""));
     if route != "/media" {
-        return write_simple_response(&mut stream, "404 Not Found", "", b"Not Found");
+        return write_simple_response(
+            &mut stream,
+            "404 Not Found",
+            allowed_origin,
+            "",
+            b"Not Found",
+        );
     }
 
     let (token, raw_path) = parse_query_params(query);
-    if token.as_deref() != Some(expected_token) {
-        return write_simple_response(&mut stream, "403 Forbidden", "", b"Forbidden");
+    let token_valid = token
+        .as_deref()
+        .map(|t| constant_time_eq(t.as_bytes(), expected_token.as_bytes()))
+        .unwrap_or(false);
+    if !token_valid {
+        return write_simple_response(
+            &mut stream,
+            "403 Forbidden",
+            allowed_origin,
+            "",
+            b"Forbidden",
+        );
     }
 
     let Some(file_path_str) = raw_path else {
-        return write_simple_response(&mut stream, "400 Bad Request", "", b"Missing path");
+        return write_simple_response(
+            &mut stream,
+            "400 Bad Request",
+            allowed_origin,
+            "",
+            b"Missing path",
+        );
     };
 
     let Ok(canonical_path) = std::fs::canonicalize(&file_path_str) else {
-        return write_simple_response(&mut stream, "404 Not Found", "", b"File Not Found");
+        return write_simple_response(
+            &mut stream,
+            "404 Not Found",
+            allowed_origin,
+            "",
+            b"File Not Found",
+        );
     };
 
     let allowed = {
@@ -337,17 +562,67 @@ fn handle_connection(
         guard.is_allowed(&canonical_path)
     };
     if !allowed {
-        return write_simple_response(&mut stream, "403 Forbidden", "", b"Path Not Allowed");
+        return write_simple_response(
+            &mut stream,
+            "403 Forbidden",
+            allowed_origin,
+            "",
+            b"Path Not Allowed",
+        );
     }
+
+    let Ok(meta) = std::fs::metadata(&canonical_path) else {
+        return write_simple_response(
+            &mut stream,
+            "404 Not Found",
+            allowed_origin,
+            "",
+            b"Cannot Stat File",
+        );
+    };
+    if !meta.is_file() {
+        return write_simple_response(
+            &mut stream,
+            "403 Forbidden",
+            allowed_origin,
+            "",
+            b"Not A File",
+        );
+    }
+
+    let Some(mime) = mime_for_path(&canonical_path) else {
+        return write_simple_response(
+            &mut stream,
+            "403 Forbidden",
+            allowed_origin,
+            "",
+            b"File Type Not Allowed",
+        );
+    };
 
     let mut file = match File::open(&canonical_path) {
         Ok(f) => f,
         Err(_) => {
-            return write_simple_response(&mut stream, "404 Not Found", "", b"Cannot Open File");
+            return write_simple_response(
+                &mut stream,
+                "404 Not Found",
+                allowed_origin,
+                "",
+                b"Cannot Open File",
+            );
         }
     };
-    let total_len = file.metadata()?.len();
-    let mime = mime_for_path(&canonical_path);
+    let file_meta = file.metadata()?;
+    if !file_meta.is_file() {
+        return write_simple_response(
+            &mut stream,
+            "403 Forbidden",
+            allowed_origin,
+            "",
+            b"Not A File",
+        );
+    }
+    let total_len = file_meta.len();
     let cache_header = if mime.starts_with("image/") {
         "Cache-Control: public, max-age=86400\r\n"
     } else {
@@ -362,6 +637,7 @@ fn handle_connection(
                 return write_simple_response(
                     &mut stream,
                     "416 Range Not Satisfiable",
+                    allowed_origin,
                     &extra,
                     b"",
                 );
@@ -382,6 +658,7 @@ fn handle_connection(
         String::new()
     };
 
+    let cors = cors_headers(allowed_origin);
     let response_header = format!(
         "HTTP/1.1 {status}\r\n\
          Content-Type: {mime}\r\n\
@@ -389,8 +666,7 @@ fn handle_connection(
          {content_range_line}\
          Content-Length: {content_len}\r\n\
          {cache_header}\
-         Access-Control-Allow-Origin: *\r\n\
-         Access-Control-Expose-Headers: Content-Range, Content-Length, Accept-Ranges\r\n\
+         {cors}\
          Connection: close\r\n\r\n"
     );
 
@@ -431,9 +707,32 @@ fn handle_connection(
 mod tests {
     use super::*;
 
+    fn send_raw_request(addr: &str, raw_req: &str) -> String {
+        let mut conn = TcpStream::connect(addr).unwrap();
+        conn.write_all(raw_req.as_bytes()).unwrap();
+        let mut resp = String::new();
+        conn.read_to_string(&mut resp).unwrap();
+        resp
+    }
+
+    fn encode_path(path: &Path) -> String {
+        path.to_string_lossy().replace('/', "%2F")
+    }
+
+    #[test]
+    fn generates_256_bit_csprng_hex_tokens() {
+        let t1 = generate_session_token().unwrap();
+        let t2 = generate_session_token().unwrap();
+        assert_eq!(t1.len(), 64);
+        assert_eq!(t2.len(), 64);
+        assert!(t1.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(t1, t2);
+    }
+
     #[test]
     fn percent_decodes_utf8_and_spaces() {
-        let encoded = "%2Fhome%2Forion%2FMusic%2F%E5%A4%A9%E8%8B%A5%E6%9C%89%E6%83%85%20-%20A-Lin.flac";
+        let encoded =
+            "%2Fhome%2Forion%2FMusic%2F%E5%A4%A9%E8%8B%A5%E6%9C%89%E6%83%85%20-%20A-Lin.flac";
         assert_eq!(
             percent_decode(encoded),
             "/home/orion/Music/天若有情 - A-Lin.flac"
@@ -451,47 +750,152 @@ mod tests {
     }
 
     #[test]
-    fn serves_partial_content_and_enforces_token_and_scope() {
-        let temp = std::env::temp_dir().join(format!("nanmu_media_srv_test_{}", std::process::id()));
+    fn enforces_extension_allowlist() {
+        assert_eq!(mime_for_path(Path::new("song.FLAC")), Some("audio/flac"));
+        assert_eq!(mime_for_path(Path::new("song.mp3")), Some("audio/mpeg"));
+        assert_eq!(mime_for_path(Path::new("cover.webp")), Some("image/webp"));
+        assert_eq!(mime_for_path(Path::new("notes.txt")), None);
+        assert_eq!(mime_for_path(Path::new("exploit.svg")), None);
+        assert_eq!(mime_for_path(Path::new("secret.env")), None);
+        assert_eq!(mime_for_path(Path::new("id_rsa")), None);
+    }
+
+    #[test]
+    fn serves_partial_content_and_enforces_security_controls() {
+        let temp = std::env::temp_dir().join(format!(
+            "nanmu_media_srv_test_{}_{}",
+            std::process::id(),
+            generate_session_token().unwrap()[..8].to_string()
+        ));
         let _ = std::fs::remove_dir_all(&temp);
         let cache = temp.join("covers");
         let music = temp.join("music");
+        let subdir = music.join("album");
         std::fs::create_dir_all(&cache).unwrap();
-        std::fs::create_dir_all(&music).unwrap();
+        std::fs::create_dir_all(&subdir).unwrap();
 
         let audio = music.join("test.flac");
+        let cover = cache.join("cover.jpg");
+        let disallowed_txt = music.join("secret.txt");
+        let disallowed_svg = music.join("xss.svg");
         std::fs::write(&audio, b"0123456789abcdef").unwrap();
+        std::fs::write(&cover, b"fakejpeg").unwrap();
+        std::fs::write(&disallowed_txt, b"private data").unwrap();
+        std::fs::write(&disallowed_svg, b"<svg/>").unwrap();
 
         let server = MediaServer::start(&cache).unwrap();
-        server.allow_dirs([&music]);
+        server.set_scope([&music], Vec::<PathBuf>::new());
         let info = server.info();
-
-        // 1. Valid Range request returns 206 Partial Content
+        assert_eq!(info.token.len(), 64);
         let addr = info.base_url.strip_prefix("http://").unwrap();
-        let mut conn = TcpStream::connect(addr).unwrap();
-        let path_param = audio.to_string_lossy().replace('/', "%2F");
-        let req = format!(
-            "GET /media?token={}&path={} HTTP/1.1\r\nHost: localhost\r\nRange: bytes=4-9\r\n\r\n",
-            info.token, path_param
+
+        // 1. Valid Range request with allowed Tauri origin returns 206 + exact ACAO
+        let audio_param = encode_path(&audio);
+        let resp = send_raw_request(
+            addr,
+            &format!(
+                "GET /media?token={}&path={} HTTP/1.1\r\nHost: localhost\r\nOrigin: http://tauri.localhost\r\nRange: bytes=4-9\r\n\r\n",
+                info.token, audio_param
+            ),
         );
-        conn.write_all(req.as_bytes()).unwrap();
-        let mut resp = String::new();
-        conn.read_to_string(&mut resp).unwrap();
         assert!(resp.starts_with("HTTP/1.1 206 Partial Content"));
         assert!(resp.contains("Content-Type: audio/flac"));
         assert!(resp.contains("Content-Range: bytes 4-9/16"));
+        assert!(resp.contains("Access-Control-Allow-Origin: http://tauri.localhost\r\n"));
+        assert!(!resp.contains("Access-Control-Allow-Origin: *"));
         assert!(resp.ends_with("456789"));
 
-        // 2. Wrong token returns 403 Forbidden
-        let mut conn2 = TcpStream::connect(addr).unwrap();
-        let req2 = format!(
-            "GET /media?token=wrong&path={} HTTP/1.1\r\nHost: localhost\r\n\r\n",
-            path_param
+        // 2. Disallowed origin gets NO Access-Control-Allow-Origin, and OPTIONS returns 403
+        let resp_bad_origin = send_raw_request(
+            addr,
+            &format!(
+                "GET /media?token={}&path={} HTTP/1.1\r\nHost: localhost\r\nOrigin: https://evil.example\r\n\r\n",
+                info.token, audio_param
+            ),
         );
-        conn2.write_all(req2.as_bytes()).unwrap();
-        let mut resp2 = String::new();
-        conn2.read_to_string(&mut resp2).unwrap();
-        assert!(resp2.starts_with("HTTP/1.1 403 Forbidden"));
+        assert!(resp_bad_origin.starts_with("HTTP/1.1 200 OK"));
+        assert!(!resp_bad_origin.contains("Access-Control-Allow-Origin:"));
+
+        let resp_bad_opt = send_raw_request(
+            addr,
+            "OPTIONS /media HTTP/1.1\r\nHost: localhost\r\nOrigin: https://evil.example\r\n\r\n",
+        );
+        assert!(resp_bad_opt.starts_with("HTTP/1.1 403 Forbidden"));
+
+        // 3. Wrong token returns 403 Forbidden
+        let resp_wrong_tok = send_raw_request(
+            addr,
+            &format!(
+                "GET /media?token=wrong&path={} HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                audio_param
+            ),
+        );
+        assert!(resp_wrong_tok.starts_with("HTTP/1.1 403 Forbidden"));
+
+        // 4. Directory path inside allowed scope returns 403 Forbidden (not 200 EISDIR)
+        let dir_param = encode_path(&subdir);
+        let resp_dir = send_raw_request(
+            addr,
+            &format!(
+                "GET /media?token={}&path={} HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                info.token, dir_param
+            ),
+        );
+        assert!(resp_dir.starts_with("HTTP/1.1 403 Forbidden"));
+
+        // 5. Non-media extension (.txt, .svg) inside allowed dir returns 403 Forbidden
+        let resp_txt = send_raw_request(
+            addr,
+            &format!(
+                "GET /media?token={}&path={} HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                info.token,
+                encode_path(&disallowed_txt)
+            ),
+        );
+        assert!(resp_txt.starts_with("HTTP/1.1 403 Forbidden"));
+
+        let resp_svg = send_raw_request(
+            addr,
+            &format!(
+                "GET /media?token={}&path={} HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                info.token,
+                encode_path(&disallowed_svg)
+            ),
+        );
+        assert!(resp_svg.starts_with("HTTP/1.1 403 Forbidden"));
+
+        // 6. Rebuilding scope revokes removed music dir while keeping cover cache accessible
+        server.set_scope(Vec::<PathBuf>::new(), Vec::<PathBuf>::new());
+        assert!(!server.is_path_allowed(&audio));
+        assert!(server.is_path_allowed(&cover));
+
+        let resp_revoked = send_raw_request(
+            addr,
+            &format!(
+                "GET /media?token={}&path={} HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                info.token, audio_param
+            ),
+        );
+        assert!(resp_revoked.starts_with("HTTP/1.1 403 Forbidden"));
+
+        let resp_cover = send_raw_request(
+            addr,
+            &format!(
+                "GET /media?token={}&path={} HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                info.token,
+                encode_path(&cover)
+            ),
+        );
+        assert!(resp_cover.starts_with("HTTP/1.1 200 OK"));
+        assert!(resp_cover.ends_with("fakejpeg"));
+
+        // 7. Oversized header returns 431
+        let huge_val = "a".repeat(MAX_HEADER_BYTES + 256);
+        let resp_huge = send_raw_request(
+            addr,
+            &format!("GET /media HTTP/1.1\r\nHost: localhost\r\nX-Huge: {huge_val}\r\n\r\n"),
+        );
+        assert!(resp_huge.starts_with("HTTP/1.1 431"));
 
         let _ = std::fs::remove_dir_all(&temp);
     }

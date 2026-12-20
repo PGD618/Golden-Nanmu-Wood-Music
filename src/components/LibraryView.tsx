@@ -45,7 +45,14 @@ const SORT_LABELS: Record<SortKey, string> = {
   duration: '按时长',
 };
 
+const ALBUM_GROUP_SEP = '\u0000';
+
+export function getAlbumGroupKey(track: Pick<Track, 'artist' | 'album'>): string {
+  return `${track.artist}${ALBUM_GROUP_SEP}${track.album}`;
+}
+
 interface GroupSummary {
+  key: string;
   name: string;
   subtitle: string;
   tracks: Track[];
@@ -101,7 +108,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     if (activeView === 'artists' && selectedGroup) {
       list = list.filter((t) => t.artist === selectedGroup);
     } else if (activeView === 'albums' && selectedGroup) {
-      list = list.filter((t) => t.album === selectedGroup);
+      list = list.filter((t) => getAlbumGroupKey(t) === selectedGroup);
     }
 
     if (normalizedQuery) {
@@ -146,7 +153,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     }
     const map = new Map<string, Track[]>();
     for (const track of tracks) {
-      const key = activeView === 'artists' ? track.artist : track.album;
+      const key = activeView === 'artists' ? track.artist : getAlbumGroupKey(track);
       const bucket = map.get(key);
       if (bucket) {
         bucket.push(track);
@@ -156,14 +163,17 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     }
 
     const result: GroupSummary[] = [];
-    map.forEach((groupTracks, name) => {
+    map.forEach((groupTracks, key) => {
+      const name =
+        activeView === 'artists' ? key : groupTracks[0]?.album || key;
       if (
         normalizedQuery &&
         !name.toLowerCase().includes(normalizedQuery) &&
         !groupTracks.some(
           (t) =>
             t.name.toLowerCase().includes(normalizedQuery) ||
-            t.artist.toLowerCase().includes(normalizedQuery),
+            t.artist.toLowerCase().includes(normalizedQuery) ||
+            t.album.toLowerCase().includes(normalizedQuery),
         )
       ) {
         return;
@@ -176,10 +186,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           ? `${uniqueAlbums} 张专辑 · ${groupTracks.length} 首曲目`
           : `${groupTracks[0]?.artist || '未知歌手'} · ${groupTracks.length} 首曲目`;
 
-      result.push({ name, subtitle, tracks: groupTracks, coverPath, totalDuration });
+      result.push({ key, name, subtitle, tracks: groupTracks, coverPath, totalDuration });
     });
 
-    result.sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN'));
+    result.sort(
+      (a, b) =>
+        a.name.localeCompare(b.name, 'zh-Hans-CN') ||
+        a.subtitle.localeCompare(b.subtitle, 'zh-Hans-CN'),
+    );
     return result;
   }, [tracks, activeView, selectedGroup, normalizedQuery]);
 
@@ -187,7 +201,17 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     (activeView === 'artists' || activeView === 'albums') && !selectedGroup;
 
   const viewTitle = useMemo(() => {
-    if (selectedGroup) return selectedGroup;
+    if (selectedGroup) {
+      if (activeView === 'albums') {
+        const sepIdx = selectedGroup.indexOf(ALBUM_GROUP_SEP);
+        if (sepIdx >= 0) {
+          const artist = selectedGroup.slice(0, sepIdx);
+          const album = selectedGroup.slice(sepIdx + 1);
+          return `${album} · ${artist}`;
+        }
+      }
+      return selectedGroup;
+    }
     switch (activeView) {
       case 'artists':
         return '歌手列表';
@@ -372,8 +396,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-5 pb-4">
               {groups.map((group) => (
                 <div
-                  key={group.name}
-                  onClick={() => onSelectGroup(group.name)}
+                  key={group.key}
+                  onClick={() => onSelectGroup(group.key)}
                   className="group p-3.5 rounded-2xl bg-[var(--bg-card)] hover:bg-[var(--bg-card-hover)] border border-[var(--border-subtle)] hover:border-[var(--border-medium)] transition-colors cursor-pointer nanmu-card-opt"
                 >
                   <div

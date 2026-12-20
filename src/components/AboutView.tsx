@@ -6,7 +6,12 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import logo from '../assets/logo.png';
-import { checkLatestRelease, openExternalUrl } from '../services/tauriBridge';
+import {
+  checkLatestRelease,
+  DEFAULT_RELEASES_URL,
+  isTrustedReleaseUrl,
+  openExternalUrl,
+} from '../services/tauriBridge';
 import { APP_VERSION, type CacheStats, type ReleaseUpdateInfo } from '../types/music';
 import { formatBytes } from '../utils/format';
 
@@ -107,7 +112,12 @@ export const AboutView: React.FC<AboutViewProps> = ({
               {updateInfo.hasUpdate && (
                 <button
                   type="button"
-                  onClick={() => void openExternalUrl(updateInfo.releaseUrl)}
+                  onClick={() => {
+                    const targetUrl = isTrustedReleaseUrl(updateInfo.releaseUrl)
+                      ? updateInfo.releaseUrl
+                      : DEFAULT_RELEASES_URL;
+                    void openExternalUrl(targetUrl);
+                  }}
                   className="px-3 py-1 rounded-full nanmu-gold-btn text-[11px] font-bold shrink-0 cursor-pointer"
                 >
                   获取新版

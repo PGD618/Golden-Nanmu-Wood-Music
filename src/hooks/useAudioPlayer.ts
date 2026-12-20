@@ -9,6 +9,63 @@ import type { PlaybackSnapshot, PlayMode, ToastMessage, Track } from '../types/m
 import { findActiveLyricIndex, parseLyrics } from '../utils/lrc';
 
 const KEY_PLAYBACK = 'playback_state_v1';
+const PERSIST_DEBOUNCE_MS = 350;
+const MEDIA_SESSION_ART_CACHE_MAX = 32;
+
+const mediaSessionArtworkCache = new Map<string, string>();
+
+function isAbortError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  return (err as { name?: string }).name === 'AbortError';
+}
+
+/**
+ * Convert a local/authenticated cover URL into a compact token-free JPEG data URL
+ * so `?token=<secret>` NEVER leaks to OS MediaSession / MPRIS / D-Bus consumers.
+ */
+function renderSafeArtworkDataUrl(coverPath: string, resolvedUrl: string): Promise<string | null> {
+  if (typeof document === 'undefined' || typeof Image === 'undefined') {
+    return Promise.resolve(null);
+  }
+  const cached = mediaSessionArtworkCache.get(coverPath);
+  if (cached) return Promise.resolve(cached);
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const size = 256;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        ctx.fillStyle = '#0b0806';
+        ctx.fillRect(0, 0, size, size);
+        const scale = Math.max(size / (img.naturalWidth || size), size / (img.naturalHeight || size));
+        const drawW = (img.naturalWidth || size) * scale;
+        const drawH = (img.naturalHeight || size) * scale;
+        ctx.drawImage(img, (size - drawW) / 2, (size - drawH) / 2, drawW, drawH);
+
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+        if (mediaSessionArtworkCache.size >= MEDIA_SESSION_ART_CACHE_MAX) {
+          const oldest = mediaSessionArtworkCache.keys().next().value;
+          if (oldest) mediaSessionArtworkCache.delete(oldest);
+        }
+        mediaSessionArtworkCache.set(coverPath, dataUrl);
+        resolve(dataUrl);
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = resolvedUrl;
+  });
+}
 
 export interface PlayerControlActions {
   togglePlay: () => void;
@@ -24,6 +81,8 @@ interface UseAudioPlayerOptions {
   fadeDurationMs?: number;
   notify: (text: string, tone?: ToastMessage['tone']) => void;
 }
+
+type FadeMode = 'none' | 'in' | 'out';
 
 export function useAudioPlayer({
   libraryTracks,
@@ -45,26 +104,107 @@ export function useAudioPlayer({
   const [lyricsRaw, setLyricsRaw] = useState<string | null>(null);
   const [lyricsLoading, setLyricsLoading] = useState(false);
 
+  // Synchronized refs to avoid stale closures and listener churn
+  const queueRef = useRef<Track[]>([]);
+  queueRef.current = queue;
+  const currentTrackIdRef = useRef<string | null>(null);
+  currentTrackIdRef.current = currentTrackId;
+  const playModeRef = useRef<PlayMode>(playMode);
+  playModeRef.current = playMode;
+  const volumeRef = useRef(volume);
+  volumeRef.current = volume;
+  const mutedRef = useRef(muted);
+  mutedRef.current = muted;
+  const currentTimeRef = useRef(currentTime);
+  currentTimeRef.current = currentTime;
+  const durationRef = useRef(duration);
+  durationRef.current = duration;
+  const isDraggingRef = useRef(false);
+  const dragTimeRef = useRef(0);
+
   const restoredRef = useRef(false);
+  const userInteractedRef = useRef(false);
+  const loadRequestIdRef = useRef(0);
+  const errorNotifiedReqIdRef = useRef(-1);
   const pendingSeekRef = useRef<number | null>(null);
   const historyRef = useRef<string[]>([]);
   const lastPersistTimeRef = useRef(0);
+  const persistTimerRef = useRef<number | null>(null);
+  const pendingPersistOverridesRef = useRef<Partial<PlaybackSnapshot> | null>(null);
+
   const fadeTimerRef = useRef<number | null>(null);
   const fadeTokenRef = useRef(0);
+  const fadeModeRef = useRef<FadeMode>('none');
+  const fadeTargetRef = useRef(0);
   const activeFadeFlushRef = useRef<(() => void) | null>(null);
   const fadingOutToPauseRef = useRef(false);
   const fadingOutEndRef = useRef(false);
   const fadeDurationRef = useRef(fadeDurationMs);
   fadeDurationRef.current = fadeDurationMs;
   const targetVolumeRef = useRef(muted ? 0 : volume);
-  targetVolumeRef.current = muted ? 0 : volume;
 
   const isWindowHidden = () =>
     typeof document !== 'undefined' &&
     (document.hidden || document.visibilityState === 'hidden');
 
+  const buildSnapshot = useCallback((overrides?: Partial<PlaybackSnapshot>): PlaybackSnapshot => {
+    const audio = audioRef.current;
+    const rawTime =
+      isDraggingRef.current
+        ? dragTimeRef.current
+        : audio && Number.isFinite(audio.currentTime)
+          ? audio.currentTime
+          : currentTimeRef.current;
+    return {
+      volume: volumeRef.current,
+      muted: mutedRef.current,
+      playMode: playModeRef.current,
+      lastTrackId: currentTrackIdRef.current,
+      lastTime: rawTime,
+      ...overrides,
+    };
+  }, []);
+
+  const persistSnapshotNow = useCallback(
+    (overrides?: Partial<PlaybackSnapshot>) => {
+      if (persistTimerRef.current !== null) {
+        window.clearTimeout(persistTimerRef.current);
+        persistTimerRef.current = null;
+      }
+      const merged = {
+        ...(pendingPersistOverridesRef.current ?? {}),
+        ...(overrides ?? {}),
+      };
+      pendingPersistOverridesRef.current = null;
+      const snapshot = buildSnapshot(merged);
+      void storeSet(KEY_PLAYBACK, snapshot, 'playback');
+    },
+    [buildSnapshot],
+  );
+
+  const schedulePersistSnapshot = useCallback(
+    (overrides?: Partial<PlaybackSnapshot>, delayMs = PERSIST_DEBOUNCE_MS) => {
+      pendingPersistOverridesRef.current = {
+        ...(pendingPersistOverridesRef.current ?? {}),
+        ...(overrides ?? {}),
+      };
+      if (persistTimerRef.current !== null) {
+        window.clearTimeout(persistTimerRef.current);
+      }
+      persistTimerRef.current = window.setTimeout(() => {
+        persistTimerRef.current = null;
+        const merged = pendingPersistOverridesRef.current ?? undefined;
+        pendingPersistOverridesRef.current = null;
+        const snapshot = buildSnapshot(merged);
+        void storeSet(KEY_PLAYBACK, snapshot, 'playback');
+      }, delayMs);
+    },
+    [buildSnapshot],
+  );
+
   const cancelFade = useCallback(() => {
     fadeTokenRef.current += 1;
+    fadeModeRef.current = 'none';
     fadingOutToPauseRef.current = false;
     activeFadeFlushRef.current = null;
     if (fadeTimerRef.current !== null) {
@@ -75,13 +215,17 @@ export function useAudioPlayer({
 
   /**
    * Drive smooth cosine volume ramps using wall-clock `setInterval` instead of
-   * `requestAnimationFrame`. On Linux Wayland / tray-hidden WebKitGTK windows,
-   * `rAF` is suspended completely when the surface is occluded or hidden, which
-   * previously stalled background global pause callbacks and left next-track
-   * fade-ins stuck at volume 0 until the window regained visibility.
+   * `requestAnimationFrame` so Linux Wayland / tray-hidden WebKitGTK windows
+   * never stall fade-out pause or fade-in track-switch callbacks.
    */
   const animateVolume = useCallback(
-    (from: number, to: number, durationMs: number, onComplete?: () => void) => {
+    (
+      from: number,
+      to: number,
+      durationMs: number,
+      onComplete?: () => void,
+      mode: FadeMode = to >= from ? 'in' : 'out',
+    ) => {
       cancelFade();
       const audio = audioRef.current;
       if (!audio) {
@@ -98,6 +242,8 @@ export function useAudioPlayer({
 
       const token = fadeTokenRef.current;
       const startTs = Date.now();
+      fadeModeRef.current = mode;
+      fadeTargetRef.current = clampedTo;
       audio.volume = clampedFrom;
 
       const finish = () => {
@@ -106,8 +252,9 @@ export function useAudioPlayer({
           window.clearInterval(fadeTimerRef.current);
           fadeTimerRef.current = null;
         }
+        fadeModeRef.current = 'none';
         activeFadeFlushRef.current = null;
-        audio.volume = clampedTo;
+        audio.volume = fadeTargetRef.current;
         onComplete?.();
       };
 
@@ -117,7 +264,12 @@ export function useAudioPlayer({
         if (token !== fadeTokenRef.current) return;
         const p = Math.min(1, (Date.now() - startTs) / durationMs);
         const eased = 0.5 - 0.5 * Math.cos(Math.PI * p);
-        audio.volume = clampedFrom + (clampedTo - clampedFrom) * eased;
+        const target = fadeTargetRef.current;
+        let nextVol = clampedFrom + (target - clampedFrom) * eased;
+        if (fadeModeRef.current === 'out') {
+          nextVol = Math.min(nextVol, targetVolumeRef.current);
+        }
+        audio.volume = Math.max(0, Math.min(1, nextVol));
         if (p >= 1 || isWindowHidden()) {
           finish();
         }
@@ -128,20 +280,47 @@ export function useAudioPlayer({
     [cancelFade],
   );
 
-  // If the window gets hidden to tray / minimized mid-fade, flush immediately so
-  // audio.volume never stalls at 0 and pending pause/switch callbacks complete right away.
+  const stopAndClearAudio = useCallback(() => {
+    cancelFade();
+    loadRequestIdRef.current += 1;
+    fadingOutEndRef.current = false;
+    pendingSeekRef.current = null;
+    const audio = audioRef.current;
+    if (audio) {
+      audio.pause();
+      audio.removeAttribute('src');
+      audio.load();
+    }
+    currentTrackIdRef.current = null;
+    setCurrentTrackId(null);
+    setIsPlaying(false);
+    setCurrentTime(0);
+    setDuration(0);
+  }, [cancelFade]);
+
+  // Flush pending fade on hide & flush pending debounced playback write on unmount/close
   useEffect(() => {
     const onVisibilityChange = () => {
       if (isWindowHidden() && activeFadeFlushRef.current) {
         activeFadeFlushRef.current();
       }
     };
+    const onBeforeUnload = () => {
+      if (pendingPersistOverridesRef.current || persistTimerRef.current !== null) {
+        persistSnapshotNow();
+      }
+    };
     document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('beforeunload', onBeforeUnload);
     return () => {
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('beforeunload', onBeforeUnload);
       cancelFade();
+      if (persistTimerRef.current !== null) {
+        persistSnapshotNow();
+      }
     };
-  }, [cancelFade]);
+  }, [cancelFade, persistSnapshotNow]);
 
   const currentIdx = useMemo(
     () => (currentTrackId ? queue.findIndex((t) => t.id === currentTrackId) : -1),
@@ -149,35 +328,45 @@ export function useAudioPlayer({
   );
   const currentTrack = currentIdx >= 0 ? queue[currentIdx] : null;
 
-  // Keep queue in sync when library updates (initial populate or metadata refresh)
+  // Race Fix #1: Keep queue & active audio element cleanly in sync when library updates/empties
   useEffect(() => {
     if (libraryTracks.length === 0) {
+      stopAndClearAudio();
+      queueRef.current = [];
       setQueue([]);
-      setCurrentTrackId(null);
-      setIsPlaying(false);
       return;
+    }
+
+    const mapById = new Map(libraryTracks.map((t) => [t.id, t]));
+    if (currentTrackIdRef.current && !mapById.has(currentTrackIdRef.current)) {
+      stopAndClearAudio();
     }
 
     setQueue((prev) => {
       if (prev.length === 0) {
+        queueRef.current = libraryTracks;
         return libraryTracks;
       }
-      const mapById = new Map(libraryTracks.map((t) => [t.id, t]));
       const updated = prev
         .map((item) => mapById.get(item.id))
         .filter((item): item is Track => Boolean(item));
-      return updated.length > 0 ? updated : libraryTracks;
+      const nextQueue = updated.length > 0 ? updated : libraryTracks;
+      queueRef.current = nextQueue;
+      return nextQueue;
     });
-  }, [libraryTracks]);
+  }, [libraryTracks, stopAndClearAudio]);
 
-  // Restore saved playback preferences & last track once library is hydrated
+  // Race Fix #5: Restore saved playback preferences once hydrated, guarded against user interaction
   useEffect(() => {
     if (!hydrated || restoredRef.current) return;
     restoredRef.current = true;
+    let cancelled = false;
 
     const restore = async () => {
-      const saved = await storeGet<PlaybackSnapshot>(KEY_PLAYBACK);
-      if (!saved) return;
+      const saved = await storeGet<PlaybackSnapshot>(KEY_PLAYBACK, 'playback');
+      if (cancelled || !saved) return;
+      // Do not clobber playback if user already clicked Play/selected a track/adjusted controls
+      if (userInteractedRef.current || loadRequestIdRef.current > 0) return;
 
       const restoredVol =
         typeof saved.volume === 'number' && Number.isFinite(saved.volume)
@@ -186,6 +375,11 @@ export function useAudioPlayer({
       const restoredMuted = Boolean(saved.muted);
       const restoredMode: PlayMode =
         saved.playMode === 'shuffle' || saved.playMode === 'loop' ? saved.playMode : 'sequence';
+
+      volumeRef.current = restoredVol;
+      mutedRef.current = restoredMuted;
+      playModeRef.current = restoredMode;
+      targetVolumeRef.current = restoredMuted ? 0 : restoredVol;
 
       setVolume(restoredVol);
       setMuted(restoredMuted);
@@ -197,7 +391,8 @@ export function useAudioPlayer({
 
       if (saved.lastTrackId && libraryTracks.length > 0) {
         const match = libraryTracks.find((t) => t.id === saved.lastTrackId);
-        if (match && audioRef.current) {
+        if (match && audioRef.current && !userInteractedRef.current && loadRequestIdRef.current === 0) {
+          currentTrackIdRef.current = match.id;
           setCurrentTrackId(match.id);
           const src = match.previewAudioUrl || resolveAssetUrl(match.path);
           if (src) {
@@ -213,42 +408,39 @@ export function useAudioPlayer({
       }
     };
     void restore();
+
+    return () => {
+      cancelled = true;
+    };
   }, [hydrated, libraryTracks]);
 
-  const persistSnapshot = useCallback(
-    (overrides?: Partial<PlaybackSnapshot>) => {
-      const snapshot: PlaybackSnapshot = {
-        volume,
-        muted,
-        playMode,
-        lastTrackId: currentTrackId,
-        lastTime: audioRef.current?.currentTime ?? currentTime,
-        ...overrides,
-      };
-      void storeSet(KEY_PLAYBACK, snapshot);
-    },
-    [volume, muted, playMode, currentTrackId, currentTime],
-  );
-
-  // Sync audio element volume immediately when user adjusts volume/mute
+  // Race Fix #2: Update target volume without cancelling in-progress fade-out onComplete callbacks
   useEffect(() => {
-    cancelFade();
-    if (audioRef.current) {
-      audioRef.current.volume = muted ? 0 : volume;
+    const nextTarget = muted ? 0 : volume;
+    targetVolumeRef.current = nextTarget;
+    const audio = audioRef.current;
+    if (!audio) return;
+
+    if (fadeModeRef.current === 'out') {
+      // Preserve pending pause / track-switch onComplete callback!
+      if (nextTarget <= 0.005) {
+        activeFadeFlushRef.current?.();
+      } else if (audio.volume > nextTarget) {
+        audio.volume = nextTarget;
+      }
+      return;
     }
-  }, [volume, muted, cancelFade]);
 
-  // Ensure slider dragging never gets stuck if pointer is released outside slider
-  useEffect(() => {
-    if (!isDragging) return;
-    const stopDragging = () => setIsDragging(false);
-    window.addEventListener('pointerup', stopDragging);
-    window.addEventListener('mouseup', stopDragging);
-    return () => {
-      window.removeEventListener('pointerup', stopDragging);
-      window.removeEventListener('mouseup', stopDragging);
-    };
-  }, [isDragging]);
+    if (fadeModeRef.current === 'in') {
+      fadeTargetRef.current = nextTarget;
+      if (nextTarget <= 0.005) {
+        activeFadeFlushRef.current?.();
+      }
+      return;
+    }
+
+    audio.volume = nextTarget;
+  }, [volume, muted]);
 
   // Lazy load lyrics whenever currentTrack changes
   useEffect(() => {
@@ -293,13 +485,15 @@ export function useAudioPlayer({
     [parsedLyrics, currentTime, lyricOffsetMs],
   );
 
+  // Race Fix #3: Monotonic loadRequestId + ignore AbortError on rapid track switching
   const loadAndPlay = useCallback(
     (track: Track, pushHistory = true) => {
       const audio = audioRef.current;
       if (!audio) return;
+      userInteractedRef.current = true;
 
-      if (pushHistory && currentTrackId && currentTrackId !== track.id) {
-        historyRef.current.push(currentTrackId);
+      if (pushHistory && currentTrackIdRef.current && currentTrackIdRef.current !== track.id) {
+        historyRef.current.push(currentTrackIdRef.current);
         if (historyRef.current.length > 50) {
           historyRef.current.shift();
         }
@@ -311,6 +505,7 @@ export function useAudioPlayer({
         return;
       }
 
+      const reqId = ++loadRequestIdRef.current;
       const fadeMs = fadeDurationRef.current;
       const targetVol = targetVolumeRef.current;
       const shouldFadeOutPrev =
@@ -318,12 +513,14 @@ export function useAudioPlayer({
         !isWindowHidden() &&
         !audio.paused &&
         audio.volume > 0.02 &&
-        Boolean(audio.src);
+        Boolean(audio.getAttribute('src'));
 
       const startTrack = () => {
+        if (reqId !== loadRequestIdRef.current) return;
         fadingOutEndRef.current = false;
         fadingOutToPauseRef.current = false;
         pendingSeekRef.current = null;
+        currentTrackIdRef.current = track.id;
         setCurrentTrackId(track.id);
         setCurrentTime(0);
         setDuration(track.duration || 0);
@@ -337,51 +534,66 @@ export function useAudioPlayer({
         audio
           .play()
           .then(() => {
+            if (reqId !== loadRequestIdRef.current) return;
             if (shouldFadeIn && !isWindowHidden()) {
-              animateVolume(0, freshTarget, freshFadeMs);
+              animateVolume(0, freshTarget, freshFadeMs, undefined, 'in');
             } else {
               audio.volume = freshTarget;
             }
-            persistSnapshot({ lastTrackId: track.id, lastTime: 0 });
+            schedulePersistSnapshot({ lastTrackId: track.id, lastTime: 0 }, 200);
           })
           .catch((err) => {
+            if (reqId !== loadRequestIdRef.current || isAbortError(err)) return;
             console.error('播放音频失败:', err);
-            audio.volume = freshTarget;
+            audio.volume = targetVolumeRef.current;
             setIsPlaying(false);
-            notify(`无法播放《${track.name}》，请检查文件是否存在或格式是否受支持`, 'error');
+            if (errorNotifiedReqIdRef.current !== reqId) {
+              errorNotifiedReqIdRef.current = reqId;
+              notify(`无法播放《${track.name}》，请检查文件是否存在或格式是否受支持`, 'error');
+            }
           });
       };
 
       if (shouldFadeOutPrev && targetVol > 0) {
         const outMs = Math.min(Math.round(fadeMs * 0.45), 220);
-        animateVolume(audio.volume, 0, outMs, startTrack);
+        animateVolume(audio.volume, 0, outMs, startTrack, 'out');
       } else {
         cancelFade();
         startTrack();
       }
     },
-    [animateVolume, cancelFade, currentTrackId, notify, persistSnapshot],
+    [animateVolume, cancelFade, notify, schedulePersistSnapshot],
   );
 
   const playTrack = useCallback(
     (track: Track, contextList?: Track[]) => {
+      userInteractedRef.current = true;
       if (contextList && contextList.length > 0) {
+        queueRef.current = contextList;
         setQueue(contextList);
-      } else if (!queue.some((t) => t.id === track.id)) {
-        setQueue((prev) => [...prev, track]);
+      } else if (!queueRef.current.some((t) => t.id === track.id)) {
+        const nextQueue = [...queueRef.current, track];
+        queueRef.current = nextQueue;
+        setQueue(nextQueue);
       }
       loadAndPlay(track, true);
     },
-    [loadAndPlay, queue],
+    [loadAndPlay],
   );
 
   const togglePlay = useCallback(() => {
     const audio = audioRef.current;
     if (!audio) return;
+    userInteractedRef.current = true;
 
-    if (!currentTrack) {
-      if (queue.length > 0) {
-        loadAndPlay(queue[0], false);
+    const activeQueue = queueRef.current;
+    const activeTrack = currentTrackIdRef.current
+      ? activeQueue.find((t) => t.id === currentTrackIdRef.current) ?? null
+      : null;
+
+    if (!activeTrack) {
+      if (activeQueue.length > 0) {
+        loadAndPlay(activeQueue[0], false);
       } else {
         notify('当前播放列表为空，请先导入音乐', 'info');
       }
@@ -392,10 +604,11 @@ export function useAudioPlayer({
     const targetVol = targetVolumeRef.current;
 
     if (audio.paused || fadingOutToPauseRef.current) {
-      if (!audio.src) {
-        loadAndPlay(currentTrack, false);
+      if (!audio.getAttribute('src')) {
+        loadAndPlay(activeTrack, false);
         return;
       }
+      const reqId = ++loadRequestIdRef.current;
       const startVol = fadingOutToPauseRef.current ? audio.volume : 0;
       cancelFade();
       fadingOutEndRef.current = false;
@@ -405,97 +618,131 @@ export function useAudioPlayer({
       audio
         .play()
         .then(() => {
+          if (reqId !== loadRequestIdRef.current) return;
           if (shouldFadeIn && !isWindowHidden()) {
-            animateVolume(startVol, targetVol, inMs);
+            animateVolume(startVol, targetVolumeRef.current, inMs, undefined, 'in');
           } else {
-            audio.volume = targetVol;
+            audio.volume = targetVolumeRef.current;
           }
         })
         .catch((err) => {
+          if (reqId !== loadRequestIdRef.current || isAbortError(err)) return;
           console.error('恢复播放失败:', err);
-          audio.volume = targetVol;
-          notify(`播放失败：${currentTrack.name}`, 'error');
+          audio.volume = targetVolumeRef.current;
+          setIsPlaying(false);
+          if (errorNotifiedReqIdRef.current !== reqId) {
+            errorNotifiedReqIdRef.current = reqId;
+            notify(`播放失败：${activeTrack.name}`, 'error');
+          }
         });
     } else {
       const outMs = Math.min(fadeMs, 240);
       if (outMs > 0 && !isWindowHidden() && audio.volume > 0.01) {
         fadingOutToPauseRef.current = true;
-        animateVolume(audio.volume, 0, outMs, () => {
-          fadingOutToPauseRef.current = false;
-          audio.pause();
-          audio.volume = targetVolumeRef.current;
-          persistSnapshot();
-        });
+        animateVolume(
+          audio.volume,
+          0,
+          outMs,
+          () => {
+            fadingOutToPauseRef.current = false;
+            audio.pause();
+            audio.volume = targetVolumeRef.current;
+            persistSnapshotNow();
+          },
+          'out',
+        );
       } else {
         cancelFade();
         audio.pause();
         audio.volume = targetVolumeRef.current;
-        persistSnapshot();
+        persistSnapshotNow();
       }
     }
-  }, [animateVolume, cancelFade, currentTrack, loadAndPlay, notify, persistSnapshot, queue]);
+  }, [animateVolume, cancelFade, loadAndPlay, notify, persistSnapshotNow]);
 
   const handleNext = useCallback(
     (autoAdvance = false) => {
-      if (queue.length === 0) return;
+      const activeQueue = queueRef.current;
+      if (activeQueue.length === 0) return;
 
-      if (autoAdvance && playMode === 'loop' && currentTrack) {
+      const idx = currentTrackIdRef.current
+        ? activeQueue.findIndex((t) => t.id === currentTrackIdRef.current)
+        : -1;
+      const activeTrack = idx >= 0 ? activeQueue[idx] : null;
+      const mode = playModeRef.current;
+
+      if (autoAdvance && mode === 'loop' && activeTrack) {
         const audio = audioRef.current;
         if (audio) {
+          // Race Fix #5: cancel any lingering end-of-track fade-out before replaying in loop mode
+          cancelFade();
           fadingOutEndRef.current = false;
+          const reqId = ++loadRequestIdRef.current;
           const freshTarget = targetVolumeRef.current;
           const freshFadeMs = fadeDurationRef.current;
           const shouldFadeIn = freshFadeMs > 0 && freshTarget > 0 && !isWindowHidden();
           audio.currentTime = 0;
+          setCurrentTime(0);
           audio.volume = shouldFadeIn ? 0 : freshTarget;
           audio
             .play()
             .then(() => {
+              if (reqId !== loadRequestIdRef.current) return;
               if (shouldFadeIn && !isWindowHidden()) {
-                animateVolume(0, freshTarget, freshFadeMs);
+                animateVolume(0, targetVolumeRef.current, freshFadeMs, undefined, 'in');
               } else {
-                audio.volume = freshTarget;
+                audio.volume = targetVolumeRef.current;
               }
             })
-            .catch(() => setIsPlaying(false));
+            .catch((err) => {
+              if (reqId !== loadRequestIdRef.current || isAbortError(err)) return;
+              setIsPlaying(false);
+            });
         }
         return;
       }
 
-      if (playMode === 'shuffle') {
-        if (queue.length === 1) {
-          loadAndPlay(queue[0], false);
+      if (mode === 'shuffle') {
+        if (activeQueue.length === 1) {
+          loadAndPlay(activeQueue[0], false);
           return;
         }
-        let nextIdx = currentIdx;
+        let nextIdx = idx;
         let guard = 0;
-        while (nextIdx === currentIdx && guard < 8) {
-          nextIdx = Math.floor(Math.random() * queue.length);
+        while (nextIdx === idx && guard < 8) {
+          nextIdx = Math.floor(Math.random() * activeQueue.length);
           guard += 1;
         }
-        loadAndPlay(queue[nextIdx], true);
+        loadAndPlay(activeQueue[nextIdx], true);
         return;
       }
 
-      const nextIdx = currentIdx >= 0 ? (currentIdx + 1) % queue.length : 0;
-      loadAndPlay(queue[nextIdx], true);
+      const nextIdx = idx >= 0 ? (idx + 1) % activeQueue.length : 0;
+      loadAndPlay(activeQueue[nextIdx], true);
     },
-    [currentIdx, currentTrack, loadAndPlay, playMode, queue],
+    [animateVolume, cancelFade, loadAndPlay],
   );
 
   const handlePrev = useCallback(() => {
-    if (queue.length === 0) return;
+    const activeQueue = queueRef.current;
+    if (activeQueue.length === 0) return;
 
     if (audioRef.current && audioRef.current.currentTime > 3) {
+      fadingOutEndRef.current = false;
+      if (!audioRef.current.paused && audioRef.current.volume < targetVolumeRef.current) {
+        cancelFade();
+        audioRef.current.volume = targetVolumeRef.current;
+      }
       audioRef.current.currentTime = 0;
       setCurrentTime(0);
+      schedulePersistSnapshot({ lastTime: 0 });
       return;
     }
 
-    if (playMode === 'shuffle' && historyRef.current.length > 0) {
+    if (playModeRef.current === 'shuffle' && historyRef.current.length > 0) {
       while (historyRef.current.length > 0) {
         const prevId = historyRef.current.pop();
-        const found = queue.find((t) => t.id === prevId);
+        const found = activeQueue.find((t) => t.id === prevId);
         if (found) {
           loadAndPlay(found, false);
           return;
@@ -503,15 +750,23 @@ export function useAudioPlayer({
       }
     }
 
-    const prevIdx = currentIdx > 0 ? currentIdx - 1 : queue.length - 1;
-    loadAndPlay(queue[prevIdx], false);
-  }, [currentIdx, loadAndPlay, playMode, queue]);
+    const idx = currentTrackIdRef.current
+      ? activeQueue.findIndex((t) => t.id === currentTrackIdRef.current)
+      : -1;
+    const prevIdx = idx > 0 ? idx - 1 : activeQueue.length - 1;
+    loadAndPlay(activeQueue[prevIdx], false);
+  }, [cancelFade, loadAndPlay, schedulePersistSnapshot]);
 
   const seekTo = useCallback(
     (seconds: number) => {
+      userInteractedRef.current = true;
       const audio = audioRef.current;
-      const maxDur = audio?.duration || duration;
-      const clamped = Math.max(0, Math.min(seconds, Number.isFinite(maxDur) && maxDur > 0 ? maxDur : seconds));
+      const maxDur = audio?.duration || durationRef.current;
+      const clamped = Math.max(
+        0,
+        Math.min(seconds, Number.isFinite(maxDur) && maxDur > 0 ? maxDur : seconds),
+      );
+      dragTimeRef.current = clamped;
       setCurrentTime(clamped);
       if (audio) {
         fadingOutEndRef.current = false;
@@ -521,88 +776,146 @@ export function useAudioPlayer({
         }
         audio.currentTime = clamped;
       }
-      persistSnapshot({ lastTime: clamped });
+      schedulePersistSnapshot({ lastTime: clamped });
     },
-    [duration, persistSnapshot],
+    [cancelFade, schedulePersistSnapshot],
   );
 
+  const beginSeek = useCallback(() => {
+    isDraggingRef.current = true;
+    dragTimeRef.current = currentTimeRef.current;
+    setIsDragging(true);
+  }, []);
+
+  const previewSeek = useCallback(
+    (seconds: number) => {
+      const audio = audioRef.current;
+      const maxDur = audio?.duration || durationRef.current;
+      const clamped = Math.max(
+        0,
+        Math.min(seconds, Number.isFinite(maxDur) && maxDur > 0 ? maxDur : seconds),
+      );
+      dragTimeRef.current = clamped;
+      setCurrentTime(clamped);
+      // Support keyboard scrubbing on range input (when change fires without pointerdown)
+      if (!isDraggingRef.current) {
+        seekTo(clamped);
+      }
+    },
+    [seekTo],
+  );
+
+  const commitSeek = useCallback(
+    (seconds?: number) => {
+      if (!isDraggingRef.current && seconds === undefined) return;
+      const target = seconds !== undefined ? seconds : dragTimeRef.current;
+      isDraggingRef.current = false;
+      setIsDragging(false);
+      seekTo(target);
+    },
+    [seekTo],
+  );
+
+  // Ensure slider dragging commits cleanly if pointer is released outside slider
+  useEffect(() => {
+    if (!isDragging) return;
+    const stopDragging = () => {
+      commitSeek();
+    };
+    window.addEventListener('pointerup', stopDragging);
+    window.addEventListener('mouseup', stopDragging);
+    return () => {
+      window.removeEventListener('pointerup', stopDragging);
+      window.removeEventListener('mouseup', stopDragging);
+    };
+  }, [isDragging, commitSeek]);
+
   const cyclePlayMode = useCallback(() => {
-    setPlayMode((prev) => {
-      const next: PlayMode =
-        prev === 'sequence' ? 'shuffle' : prev === 'shuffle' ? 'loop' : 'sequence';
-      persistSnapshot({ playMode: next });
-      return next;
-    });
-  }, [persistSnapshot]);
+    userInteractedRef.current = true;
+    const prev = playModeRef.current;
+    const next: PlayMode =
+      prev === 'sequence' ? 'shuffle' : prev === 'shuffle' ? 'loop' : 'sequence';
+    playModeRef.current = next;
+    setPlayMode(next);
+    schedulePersistSnapshot({ playMode: next }, 200);
+  }, [schedulePersistSnapshot]);
 
   const updateVolume = useCallback(
     (nextVol: number) => {
+      userInteractedRef.current = true;
       const clamped = Math.max(0, Math.min(1, Number(nextVol.toFixed(2))));
+      volumeRef.current = clamped;
       setVolume(clamped);
-      if (clamped > 0 && muted) {
+      if (clamped > 0 && mutedRef.current) {
+        mutedRef.current = false;
         setMuted(false);
-        persistSnapshot({ volume: clamped, muted: false });
+        schedulePersistSnapshot({ volume: clamped, muted: false });
       } else {
-        persistSnapshot({ volume: clamped });
+        schedulePersistSnapshot({ volume: clamped });
       }
     },
-    [muted, persistSnapshot],
+    [schedulePersistSnapshot],
   );
 
   const stepVolume = useCallback(
     (delta: number) => {
-      const base = muted ? 0 : volume;
+      const base = mutedRef.current ? 0 : volumeRef.current;
       updateVolume(base + delta);
     },
-    [muted, updateVolume, volume],
+    [updateVolume],
   );
 
   const toggleMute = useCallback(() => {
-    setMuted((prev) => {
-      const next = !prev;
-      persistSnapshot({ muted: next });
-      return next;
-    });
-  }, [persistSnapshot]);
+    userInteractedRef.current = true;
+    const next = !mutedRef.current;
+    mutedRef.current = next;
+    setMuted(next);
+    schedulePersistSnapshot({ muted: next }, 200);
+  }, [schedulePersistSnapshot]);
 
   const enqueueNext = useCallback(
     (track: Track) => {
       setQueue((prev) => {
         const without = prev.filter((t) => t.id !== track.id);
-        const curPos = currentTrackId ? without.findIndex((t) => t.id === currentTrackId) : -1;
+        const curPos = currentTrackIdRef.current
+          ? without.findIndex((t) => t.id === currentTrackIdRef.current)
+          : -1;
         const insertAt = curPos >= 0 ? curPos + 1 : 0;
         const next = [...without];
         next.splice(insertAt, 0, track);
+        queueRef.current = next;
         return next;
       });
       notify(`已将《${track.name}》添加到下一首播放`, 'info');
     },
-    [currentTrackId, notify],
+    [notify],
   );
 
+  // Race Fix #4: Compute queue update & execute audio side effects OUTSIDE setQueue updater
   const removeFromQueue = useCallback(
     (trackId: string) => {
-      setQueue((prev) => {
-        const idx = prev.findIndex((t) => t.id === trackId);
-        if (idx === -1) return prev;
-        const next = prev.filter((t) => t.id !== trackId);
-        if (trackId === currentTrackId) {
-          if (next.length === 0) {
-            audioRef.current?.pause();
-            setCurrentTrackId(null);
-            setIsPlaying(false);
-          } else {
-            const replacement = next[Math.min(idx, next.length - 1)];
-            setTimeout(() => loadAndPlay(replacement, false), 0);
-          }
+      const prev = queueRef.current;
+      const idx = prev.findIndex((t) => t.id === trackId);
+      if (idx === -1) return;
+
+      const next = prev.filter((t) => t.id !== trackId);
+      queueRef.current = next;
+      setQueue(next);
+
+      if (trackId === currentTrackIdRef.current) {
+        if (next.length === 0) {
+          stopAndClearAudio();
+        } else {
+          const replacement = next[Math.min(idx, next.length - 1)];
+          loadAndPlay(replacement, false);
         }
-        return next;
-      });
+      }
     },
-    [currentTrackId, loadAndPlay],
+    [loadAndPlay, stopAndClearAudio],
   );
 
   const resetQueueToLibrary = useCallback(() => {
+    queueRef.current = libraryTracks;
     setQueue(libraryTracks);
     notify('播放队列已重置为全部曲库', 'info');
   }, [libraryTracks, notify]);
@@ -624,7 +937,7 @@ export function useAudioPlayer({
 
   const handleTimeUpdate = useCallback(() => {
     const audio = audioRef.current;
-    if (!audio || isDragging) return;
+    if (!audio || isDraggingRef.current) return;
     const t = audio.currentTime;
     setCurrentTime(t);
     if (Number.isFinite(audio.duration) && audio.duration > 0) {
@@ -642,7 +955,7 @@ export function useAudioPlayer({
         targetVolumeRef.current > 0
       ) {
         fadingOutEndRef.current = true;
-        animateVolume(audio.volume, 0, Math.max(120, remaining * 1000));
+        animateVolume(audio.volume, 0, Math.max(120, remaining * 1000), undefined, 'out');
       } else if (remaining > fadeSec + 0.5 && fadingOutEndRef.current) {
         fadingOutEndRef.current = false;
       }
@@ -650,9 +963,29 @@ export function useAudioPlayer({
     const now = Date.now();
     if (now - lastPersistTimeRef.current > 5000) {
       lastPersistTimeRef.current = now;
-      persistSnapshot({ lastTime: t });
+      schedulePersistSnapshot({ lastTime: t }, 250);
     }
-  }, [animateVolume, isDragging, persistSnapshot]);
+  }, [animateVolume, schedulePersistSnapshot]);
+
+  // Race Fix #5: Explicit <audio onError> handler
+  const handleAudioError = useCallback(() => {
+    const audio = audioRef.current;
+    if (!audio || !audio.getAttribute('src') || !currentTrackIdRef.current) {
+      return;
+    }
+    const reqId = loadRequestIdRef.current;
+    cancelFade();
+    fadingOutEndRef.current = false;
+    setIsPlaying(false);
+    if (errorNotifiedReqIdRef.current !== reqId) {
+      errorNotifiedReqIdRef.current = reqId;
+      const track = queueRef.current.find((t) => t.id === currentTrackIdRef.current);
+      notify(
+        `音频读取或解码失败${track ? `：《${track.name}》` : ''}，请检查文件是否完整或受支持`,
+        'error',
+      );
+    }
+  }, [cancelFade, notify]);
 
   // Fresh action ref for global shortcuts (zero stale closures!)
   const actionsRef = useRef<PlayerControlActions>({
@@ -670,26 +1003,58 @@ export function useAudioPlayer({
     };
   }, [togglePlay, handleNext, handlePrev, stepVolume]);
 
-  // Sync system MediaSession metadata & hardware media keys (GNOME / Windows / macOS)
+  // Sync system MediaSession metadata WITHOUT leaking `?token=<secret>` to MPRIS/D-Bus
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
     const ms = navigator.mediaSession;
-    if (currentTrack) {
-      const coverUrl = resolveAssetUrl(currentTrack.coverPath);
+    let cancelled = false;
+
+    if (!currentTrack) {
+      ms.metadata = null;
+      ms.playbackState = 'none';
+      return;
+    }
+
+    const applyMetadata = (artwork: MediaImage[]) => {
       try {
         ms.metadata = new MediaMetadata({
           title: currentTrack.name,
           artist: currentTrack.artist,
           album: currentTrack.album,
-          artwork: coverUrl ? [{ src: coverUrl }] : [],
+          artwork,
         });
       } catch {
         // ignore unsupported metadata fields
       }
+    };
+
+    const rawCover = currentTrack.coverPath;
+    if (!rawCover) {
+      applyMetadata([]);
+    } else if (rawCover.startsWith('data:')) {
+      applyMetadata([{ src: rawCover }]);
     } else {
-      ms.metadata = null;
+      const cachedDataUrl = mediaSessionArtworkCache.get(rawCover);
+      if (cachedDataUrl) {
+        applyMetadata([{ src: cachedDataUrl, sizes: '256x256', type: 'image/jpeg' }]);
+      } else {
+        // Never expose authenticated `http://127.0.0.1:<port>/media?token=...` to MPRIS!
+        applyMetadata([]);
+        const resolvedUrl = resolveAssetUrl(rawCover);
+        if (resolvedUrl) {
+          void renderSafeArtworkDataUrl(rawCover, resolvedUrl).then((dataUrl) => {
+            if (cancelled || !dataUrl) return;
+            applyMetadata([{ src: dataUrl, sizes: '256x256', type: 'image/jpeg' }]);
+          });
+        }
+      }
     }
-    ms.playbackState = isPlaying ? 'playing' : currentTrack ? 'paused' : 'none';
+
+    ms.playbackState = isPlaying ? 'playing' : 'paused';
+
+    return () => {
+      cancelled = true;
+    };
   }, [currentTrack, isPlaying]);
 
   useEffect(() => {
@@ -740,8 +1105,9 @@ export function useAudioPlayer({
     duration,
     progressPercent,
     isDragging,
-    setIsDragging,
-    setCurrentTime,
+    beginSeek,
+    previewSeek,
+    commitSeek,
     parsedLyrics,
     activeLyricIdx,
     lyricsLoading,
@@ -764,6 +1130,7 @@ export function useAudioPlayer({
       onEnded: () => handleNext(true),
       onLoadedMetadata: handleLoadedMetadata,
       onTimeUpdate: handleTimeUpdate,
+      onError: handleAudioError,
     },
   };
 }

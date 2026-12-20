@@ -42,7 +42,7 @@ interface PlayerBarProps {
   onCyclePlayMode: () => void;
   onSeekStart: () => void;
   onSeekChange: (seconds: number) => void;
-  onSeekEnd: () => void;
+  onSeekEnd: (seconds?: number) => void;
   onVolumeChange: (vol: number) => void;
   onToggleMute: () => void;
   onOpenDetail: () => void;
@@ -239,8 +239,8 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
               disabled={!currentTrack}
               onPointerDown={onSeekStart}
               onMouseDown={onSeekStart}
-              onPointerUp={onSeekEnd}
-              onMouseUp={onSeekEnd}
+              onPointerUp={(e) => onSeekEnd(parseFloat(e.currentTarget.value))}
+              onMouseUp={(e) => onSeekEnd(parseFloat(e.currentTarget.value))}
               onChange={(e) => onSeekChange(parseFloat(e.target.value))}
               style={{
                 background: `linear-gradient(to right, var(--slider-fill-start) 0%, var(--slider-fill-end) ${progressPercent}%, var(--slider-track) ${progressPercent}%)`,

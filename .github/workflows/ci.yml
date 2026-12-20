@@ -41,7 +41,9 @@ jobs:
         run: pnpm build
 
       - name: Verify release notes script
-        run: node scripts/generate-release-notes.mjs v0.3.1 >/dev/null
+        run: |
+          APP_TAG="v$(node -p "require('./package.json').version")"
+          node scripts/generate-release-notes.mjs "$APP_TAG" >/dev/null
 
   rust:
     name: Rust Backend (Check & Test)

@@ -33,6 +33,7 @@ interface UseSettingsOptions {
 
 export function useSettings({ actionsRef, notify }: UseSettingsOptions) {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const settingsRef = useRef<AppSettings>(DEFAULT_SETTINGS);
   const [shortcutErrors, setShortcutErrors] = useState<Partial<Record<ShortcutAction, string>>>({});
   const [shortcutEnv, setShortcutEnv] = useState<ShortcutEnvInfo>({
     platform: 'unknown',
@@ -41,6 +42,8 @@ export function useSettings({ actionsRef, notify }: UseSettingsOptions) {
     portalBound: false,
     boundTriggers: {},
   });
+  const isWaylandRef = useRef(false);
+  isWaylandRef.current = shortcutEnv.isWayland;
 
   // Deduplicate rapid double-triggers (e.g. OS global shortcut + window keydown arriving together)
   const lastFiredRef = useRef<Partial<Record<ShortcutAction, number>>>({});
@@ -164,12 +167,13 @@ export function useSettings({ actionsRef, notify }: UseSettingsOptions) {
     let mounted = true;
     const init = async () => {
       const [saved, env] = await Promise.all([
-        storeGet<Partial<AppSettings>>(KEY_CONFIG),
+        storeGet<Partial<AppSettings>>(KEY_CONFIG, 'settings'),
         getShortcutEnvironment(),
       ]);
       if (!mounted) return;
 
       setShortcutEnv(env);
+      isWaylandRef.current = env.isWayland;
 
       const mergedShortcuts = {
         ...DEFAULT_SHORTCUTS,
@@ -195,9 +199,13 @@ export function useSettings({ actionsRef, notify }: UseSettingsOptions) {
             ? Math.max(0, Math.min(2000, Math.round(saved.fadeDurationMs)))
             : DEFAULT_SETTINGS.fadeDurationMs,
         shortcuts: mergedShortcuts,
+        syncEnabled: Boolean(saved?.syncEnabled ?? DEFAULT_SETTINGS.syncEnabled),
+        syncEndpoint: typeof saved?.syncEndpoint === 'string' ? saved.syncEndpoint : '',
+        syncToken: typeof saved?.syncToken === 'string' ? saved.syncToken : '',
       };
 
       document.documentElement.dataset.theme = effective.theme;
+      settingsRef.current = effective;
       setSettings(effective);
       await setWindowTheme(effective.theme);
       await setCloseToTray(effective.closeToTray);
@@ -211,14 +219,24 @@ export function useSettings({ actionsRef, notify }: UseSettingsOptions) {
     };
   }, [rebindShortcuts]);
 
-  const applySettings = useCallback(
-    async (next: AppSettings, options?: { syncStartup?: boolean; rebind?: boolean; syncTheme?: boolean }) => {
+  const updateSettings = useCallback(
+    async (
+      updater: (prev: AppSettings) => AppSettings,
+      options?: { syncStartup?: boolean; rebind?: boolean; syncTheme?: boolean; syncTray?: boolean },
+    ) => {
+      const next = updater(settingsRef.current);
+      settingsRef.current = next;
+      setSettings((prev) => updater(prev));
+
       if (options?.syncTheme) {
         document.documentElement.dataset.theme = next.theme;
       }
-      setSettings(next);
-      await storeSet(KEY_CONFIG, next);
-      await setCloseToTray(next.closeToTray);
+
+      await storeSet(KEY_CONFIG, settingsRef.current, 'settings');
+
+      if (options?.syncTray) {
+        await setCloseToTray(next.closeToTray);
+      }
 
       if (options?.syncTheme) {
         await setWindowTheme(next.theme);
@@ -229,67 +247,97 @@ export function useSettings({ actionsRef, notify }: UseSettingsOptions) {
       }
 
       if (options?.rebind) {
-        const errors = await rebindShortcuts(next, shortcutEnv.isWayland);
+        const errors = await rebindShortcuts(next, isWaylandRef.current);
         const failedCount = Object.keys(errors).length;
         if (failedCount > 0) {
           notify(`有 ${failedCount} 个快捷键注册冲突，请更换按键组合`, 'warning');
         }
       }
     },
-    [notify, rebindShortcuts, shortcutEnv.isWayland],
+    [notify, rebindShortcuts],
   );
 
   const setTheme = useCallback(
     async (theme: ThemeMode) => {
-      await applySettings({ ...settings, theme }, { syncTheme: true });
+      await updateSettings((prev) => ({ ...prev, theme }), { syncTheme: true });
     },
-    [applySettings, settings],
+    [updateSettings],
   );
 
   const toggleTheme = useCallback(async () => {
-    const nextTheme: ThemeMode = settings.theme === 'dark' ? 'light' : 'dark';
-    await applySettings({ ...settings, theme: nextTheme }, { syncTheme: true });
-  }, [applySettings, settings]);
+    await updateSettings(
+      (prev) => ({ ...prev, theme: prev.theme === 'dark' ? 'light' : 'dark' }),
+      { syncTheme: true },
+    );
+  }, [updateSettings]);
 
   const toggleSidebarCollapsed = useCallback(async () => {
-    await applySettings({ ...settings, sidebarCollapsed: !settings.sidebarCollapsed });
-  }, [applySettings, settings]);
+    await updateSettings((prev) => ({ ...prev, sidebarCollapsed: !prev.sidebarCollapsed }));
+  }, [updateSettings]);
 
   const setFadeDurationMs = useCallback(
     async (nextMs: number) => {
       const clamped = Math.max(0, Math.min(2000, Math.round(nextMs)));
-      await applySettings({ ...settings, fadeDurationMs: clamped });
+      await updateSettings((prev) => ({ ...prev, fadeDurationMs: clamped }));
     },
-    [applySettings, settings],
+    [updateSettings],
   );
 
   const toggleCloseToTray = useCallback(async () => {
-    await applySettings({ ...settings, closeToTray: !settings.closeToTray });
-  }, [applySettings, settings]);
+    await updateSettings(
+      (prev) => ({ ...prev, closeToTray: !prev.closeToTray }),
+      { syncTray: true },
+    );
+  }, [updateSettings]);
 
   const toggleAutoStart = useCallback(async () => {
-    await applySettings({ ...settings, autoStart: !settings.autoStart }, { syncStartup: true });
-  }, [applySettings, settings]);
+    await updateSettings(
+      (prev) => ({ ...prev, autoStart: !prev.autoStart }),
+      { syncStartup: true },
+    );
+  }, [updateSettings]);
 
   const toggleShowLyricTimestamps = useCallback(async () => {
-    await applySettings({ ...settings, showLyricTimestamps: !settings.showLyricTimestamps });
-  }, [applySettings, settings]);
+    await updateSettings((prev) => ({ ...prev, showLyricTimestamps: !prev.showLyricTimestamps }));
+  }, [updateSettings]);
 
   const toggleShowLyricTranslation = useCallback(async () => {
-    await applySettings({ ...settings, showLyricTranslation: !settings.showLyricTranslation });
-  }, [applySettings, settings]);
+    await updateSettings((prev) => ({
+      ...prev,
+      showLyricTranslation: !prev.showLyricTranslation,
+    }));
+  }, [updateSettings]);
 
   const setLyricOffsetMs = useCallback(
     async (nextMs: number) => {
       const clamped = Math.max(-2000, Math.min(2000, Math.round(nextMs)));
-      await applySettings({ ...settings, lyricOffsetMs: clamped });
+      await updateSettings((prev) => ({ ...prev, lyricOffsetMs: clamped }));
     },
-    [applySettings, settings],
+    [updateSettings],
+  );
+
+  const toggleSyncEnabled = useCallback(async () => {
+    await updateSettings((prev) => ({ ...prev, syncEnabled: !prev.syncEnabled }));
+  }, [updateSettings]);
+
+  const setSyncEndpoint = useCallback(
+    async (syncEndpoint: string) => {
+      await updateSettings((prev) => ({ ...prev, syncEndpoint }));
+    },
+    [updateSettings],
+  );
+
+  const setSyncToken = useCallback(
+    async (syncToken: string) => {
+      await updateSettings((prev) => ({ ...prev, syncToken }));
+    },
+    [updateSettings],
   );
 
   const updateShortcut = useCallback(
     async (action: ShortcutAction, accelerator: string) => {
-      const duplicate = (Object.entries(settings.shortcuts) as Array<[ShortcutAction, string]>).find(
+      const currentShortcuts = settingsRef.current.shortcuts;
+      const duplicate = (Object.entries(currentShortcuts) as Array<[ShortcutAction, string]>).find(
         ([k, v]) => k !== action && v.toLowerCase() === accelerator.toLowerCase(),
       );
       if (duplicate) {
@@ -297,32 +345,36 @@ export function useSettings({ actionsRef, notify }: UseSettingsOptions) {
         return false;
       }
 
-      const next: AppSettings = {
-        ...settings,
-        shortcuts: {
-          ...settings.shortcuts,
-          [action]: accelerator,
-        },
-      };
-      await applySettings(next, { rebind: true });
+      await updateSettings(
+        (prev) => ({
+          ...prev,
+          shortcuts: {
+            ...prev.shortcuts,
+            [action]: accelerator,
+          },
+        }),
+        { rebind: true },
+      );
       notify(`已将快捷键更新为 ${accelerator}`, 'success');
       return true;
     },
-    [applySettings, notify, settings],
+    [notify, updateSettings],
   );
 
   const resetShortcuts = useCallback(async () => {
-    const next: AppSettings = {
-      ...settings,
-      shortcuts: { ...DEFAULT_SHORTCUTS },
-    };
-    await applySettings(next, { rebind: true });
+    await updateSettings(
+      (prev) => ({
+        ...prev,
+        shortcuts: { ...DEFAULT_SHORTCUTS },
+      }),
+      { rebind: true },
+    );
     notify('已恢复默认全局快捷键', 'success');
-  }, [applySettings, notify, settings]);
+  }, [notify, updateSettings]);
 
   const openWaylandShortcutConfig = useCallback(async () => {
     try {
-      const info = await syncWaylandShortcuts(settings.shortcuts, true);
+      const info = await syncWaylandShortcuts(settingsRef.current.shortcuts, true);
       if (info) {
         setShortcutEnv(info);
         if (info.portalBound) {
@@ -337,7 +389,7 @@ export function useSettings({ actionsRef, notify }: UseSettingsOptions) {
         'error',
       );
     }
-  }, [notify, settings.shortcuts]);
+  }, [notify]);
 
   return {
     settings,
@@ -353,6 +405,9 @@ export function useSettings({ actionsRef, notify }: UseSettingsOptions) {
     toggleShowLyricTimestamps,
     toggleShowLyricTranslation,
     setLyricOffsetMs,
+    toggleSyncEnabled,
+    setSyncEndpoint,
+    setSyncToken,
     updateShortcut,
     resetShortcuts,
     openWaylandShortcutConfig,

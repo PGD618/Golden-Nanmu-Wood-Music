@@ -5,9 +5,9 @@ mod scanner;
 mod wayland_shortcuts;
 
 use media_server::{MediaServer, MediaServerInfo};
-use models::{CacheStats, ScanResult, Track};
+use models::{CacheStats, ScanResult};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{
@@ -42,17 +42,25 @@ fn register_media_paths(
     dir_paths: Vec<String>,
     file_paths: Option<Vec<String>>,
 ) {
-    media.allow_dirs(&dir_paths);
+    let files = file_paths.unwrap_or_default();
+    media.set_scope(&dir_paths, &files);
     let asset_scope = app_handle.asset_protocol_scope();
     for dir in &dir_paths {
         let _ = asset_scope.allow_directory(dir, true);
     }
-    if let Some(files) = file_paths {
-        media.allow_files(&files);
-        for file in &files {
-            let _ = asset_scope.allow_file(file);
-        }
+    for file in &files {
+        let _ = asset_scope.allow_file(file);
     }
+}
+
+#[tauri::command]
+fn set_media_scope(
+    app_handle: AppHandle,
+    media: State<'_, MediaServer>,
+    dir_paths: Vec<String>,
+    file_paths: Option<Vec<String>>,
+) {
+    register_media_paths(app_handle, media, dir_paths, file_paths);
 }
 
 #[tauri::command]
@@ -85,7 +93,14 @@ fn exit_app(app_handle: AppHandle) {
 }
 
 #[tauri::command]
-fn reveal_in_file_manager(app_handle: AppHandle, path: String) -> Result<(), String> {
+fn reveal_in_file_manager(
+    app_handle: AppHandle,
+    media: State<'_, MediaServer>,
+    path: String,
+) -> Result<(), String> {
+    if !media.is_path_allowed(Path::new(&path)) {
+        return Err("拒绝定位未授权的文件路径".to_string());
+    }
     app_handle
         .opener()
         .reveal_item_in_dir(&path)
@@ -137,11 +152,14 @@ async fn scan_music_directories(
     .await
     .map_err(|e| format!("扫描任务异常中断: {}", e))??;
 
-    // Grant runtime access in both our HTTP streaming server and Tauri asset scope
-    media.allow_dirs([&cache_dir]);
-    media.allow_dirs(&result.scanned_dirs);
-    media.allow_files(result.tracks.iter().map(|t| t.path.as_str()));
-    media.allow_files(result.tracks.iter().filter_map(|t| t.cover_path.as_deref()));
+    // Rebuild runtime access scope so removed directories are revoked immediately
+    let track_and_cover_files: Vec<&str> = result
+        .tracks
+        .iter()
+        .map(|t| t.path.as_str())
+        .chain(result.tracks.iter().filter_map(|t| t.cover_path.as_deref()))
+        .collect();
+    media.set_scope(&result.scanned_dirs, track_and_cover_files);
 
     let asset_scope = app_handle.asset_protocol_scope();
     let _ = asset_scope.allow_directory(&cache_dir, true);
@@ -152,25 +170,18 @@ async fn scan_music_directories(
     Ok(result)
 }
 
-/// Kept for backward compatibility with single-directory callers.
 #[tauri::command]
-async fn get_music_files(
-    app_handle: AppHandle,
+async fn get_track_lyrics(
     media: State<'_, MediaServer>,
-    dir_path: String,
-) -> Result<Vec<Track>, String> {
-    let result = scan_music_directories(app_handle, media, vec![dir_path]).await?;
-    Ok(result.tracks)
-}
-
-#[tauri::command]
-async fn get_track_lyrics(track_path: String) -> Result<Option<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let path = PathBuf::from(&track_path);
-        lyrics::load_track_lyrics(&path)
-    })
-    .await
-    .map_err(|e| format!("读取歌词任务异常: {}", e))
+    track_path: String,
+) -> Result<Option<String>, String> {
+    let target = PathBuf::from(&track_path);
+    if !media.is_path_allowed(&target) || media_server::mime_for_path(&target).is_none() {
+        return Err("拒绝读取未授权路径的歌词".to_string());
+    }
+    tauri::async_runtime::spawn_blocking(move || lyrics::load_track_lyrics(&target))
+        .await
+        .map_err(|e| format!("读取歌词任务异常: {}", e))
 }
 
 #[tauri::command]
@@ -317,11 +328,10 @@ pub fn run() {
         })
         .manage(WaylandShortcutState::default())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            Some(vec!["--quoted-arguments"]),
+            None,
         ))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_store::Builder::default().build())
@@ -402,10 +412,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_media_server_info,
             register_media_paths,
+            set_media_scope,
             get_shortcut_environment,
             sync_wayland_shortcuts,
             scan_music_directories,
-            get_music_files,
             get_track_lyrics,
             get_cover_cache_stats,
             clear_cover_cache,

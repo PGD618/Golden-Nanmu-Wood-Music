@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AboutView } from './components/AboutView';
-import { LibraryView } from './components/LibraryView';
+import { CoverRevisionContext } from './components/CoverImage';
+import { getAlbumGroupKey, LibraryView } from './components/LibraryView';
 import { LyricDetailView } from './components/LyricDetailView';
 import { PlayerBar } from './components/PlayerBar';
 import { QueueDrawer } from './components/QueueDrawer';
@@ -11,8 +12,8 @@ import { TopBar } from './components/TopBar';
 import { useAudioPlayer } from './hooks/useAudioPlayer';
 import { useLibrary } from './hooks/useLibrary';
 import { useSettings } from './hooks/useSettings';
+import { createMyWebSyncClient } from './services/myWebSync';
 import type { LayoutMode, NavView, ShortcutAction, SortKey, ToastMessage } from './types/music';
-import { findActiveLyricIndex } from './utils/lrc';
 import { keyboardEventToShortcut } from './utils/shortcuts';
 
 const App: React.FC = () => {
@@ -62,23 +63,38 @@ const App: React.FC = () => {
     playerActionsProxy.current = player.actionsRef.current;
   }, [player.actionsRef, player.togglePlay, player.handleNext, player.handlePrev, player.stepVolume]);
 
+  // Opt-in, throttled, privacy-sanitized Now Playing sync to user's my-web site
+  const syncClientRef = useRef(createMyWebSyncClient());
+  useEffect(() => {
+    const client = syncClientRef.current;
+    return () => client.dispose();
+  }, []);
+
+  useEffect(() => {
+    syncClientRef.current.push(
+      {
+        enabled: settingsMgr.settings.syncEnabled,
+        endpoint: settingsMgr.settings.syncEndpoint,
+        token: settingsMgr.settings.syncToken,
+      },
+      player.currentTrack,
+      player.isPlaying,
+    );
+  }, [
+    settingsMgr.settings.syncEnabled,
+    settingsMgr.settings.syncEndpoint,
+    settingsMgr.settings.syncToken,
+    player.currentTrack,
+    player.isPlaying,
+  ]);
+
   const artistCount = useMemo(
     () => new Set(library.tracks.map((t) => t.artist)).size,
     [library.tracks],
   );
   const albumCount = useMemo(
-    () => new Set(library.tracks.map((t) => t.album)).size,
+    () => new Set(library.tracks.map((t) => getAlbumGroupKey(t))).size,
     [library.tracks],
-  );
-  const activeLyricIdx = useMemo(
-    () =>
-      player.parsedLyrics.synced
-        ? findActiveLyricIndex(
-            player.parsedLyrics.lines,
-            player.currentTime + settingsMgr.settings.lyricOffsetMs / 1000,
-          )
-        : -1,
-    [player.parsedLyrics, player.currentTime, settingsMgr.settings.lyricOffsetMs],
   );
 
   const handleSelectView = useCallback(
@@ -89,7 +105,7 @@ const App: React.FC = () => {
         void library.refreshCacheStats();
       }
     },
-    [library],
+    [library.refreshCacheStats],
   );
 
   const handleGlobalSearchChange = useCallback(
@@ -120,15 +136,34 @@ const App: React.FC = () => {
     return () => window.removeEventListener('pointerup', onPointerUp);
   }, []);
 
+  // Keep latest state in a ref so the window keydown listener registers ONCE without thrashing on timeupdate
+  const keydownCtxRef = useRef({
+    isDetailOpen,
+    isQueueOpen,
+    isRecordingShortcut,
+    shortcuts: settingsMgr.settings.shortcuts,
+    togglePlay: player.togglePlay,
+    triggerAction: settingsMgr.triggerAction,
+  });
+  keydownCtxRef.current = {
+    isDetailOpen,
+    isQueueOpen,
+    isRecordingShortcut,
+    shortcuts: settingsMgr.settings.shortcuts,
+    togglePlay: player.togglePlay,
+    triggerAction: settingsMgr.triggerAction,
+  };
+
   // Local window keyboard convenience: Space play/pause, Ctrl+F focus search, Esc close overlays
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (isRecordingShortcut) return;
+      const ctx = keydownCtxRef.current;
+      if (ctx.isRecordingShortcut) return;
 
       if (e.key === 'Escape') {
-        if (isQueueOpen) {
+        if (ctx.isQueueOpen) {
           setIsQueueOpen(false);
-        } else if (isDetailOpen) {
+        } else if (ctx.isDetailOpen) {
           setIsDetailOpen(false);
         }
         return;
@@ -136,7 +171,7 @@ const App: React.FC = () => {
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
         e.preventDefault();
-        if (isDetailOpen) setIsDetailOpen(false);
+        if (ctx.isDetailOpen) setIsDetailOpen(false);
         searchInputRef.current?.focus();
         return;
       }
@@ -159,198 +194,198 @@ const App: React.FC = () => {
         ) {
           document.activeElement.blur();
         }
-        player.togglePlay();
+        ctx.togglePlay();
         return;
       }
 
       const recorded = keyboardEventToShortcut(e);
       if (recorded?.accelerator) {
         const matched = (
-          Object.entries(settingsMgr.settings.shortcuts) as Array<[ShortcutAction, string]>
+          Object.entries(ctx.shortcuts) as Array<[ShortcutAction, string]>
         ).find(([, accel]) => accel.toLowerCase() === recorded.accelerator!.toLowerCase());
         if (matched) {
           e.preventDefault();
-          settingsMgr.triggerAction(matched[0]);
+          ctx.triggerAction(matched[0]);
         }
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isDetailOpen, isQueueOpen, isRecordingShortcut, player, settingsMgr]);
+  }, []);
 
   return (
-    <div className="h-screen w-screen nanmu-canvas text-[var(--text-primary)] overflow-hidden flex relative">
-      <audio
-        ref={player.audioRef}
-        onPlay={player.audioHandlers.onPlay}
-        onPause={player.audioHandlers.onPause}
-        onEnded={player.audioHandlers.onEnded}
-        onLoadedMetadata={player.audioHandlers.onLoadedMetadata}
-        onTimeUpdate={player.audioHandlers.onTimeUpdate}
-      />
-
-      {/* 左侧可折叠导航栏 */}
-      <Sidebar
-        activeView={activeView}
-        collapsed={settingsMgr.settings.sidebarCollapsed}
-        onToggleCollapse={() => void settingsMgr.toggleSidebarCollapsed()}
-        onSelectView={handleSelectView}
-        totalTracks={library.tracks.length}
-        artistCount={artistCount}
-        albumCount={albumCount}
-        folderCount={library.libraryDirs.length}
-        isScanning={library.isScanning}
-        onRescan={() => void library.rescanLibrary()}
-      />
-
-      {/* 右侧：全局顶栏 + 主页面视图 + 底部播控坞 */}
-      <main className="flex-1 flex flex-col min-w-0 min-h-0 relative">
-        <TopBar
-          searchQuery={searchQuery}
-          onSearchChange={handleGlobalSearchChange}
-          searchInputRef={searchInputRef}
-          theme={settingsMgr.settings.theme}
-          onToggleTheme={() => void settingsMgr.toggleTheme()}
-          hasTracks={library.tracks.length > 0}
-          isScanning={library.isScanning}
-          onRescan={() => void library.rescanLibrary()}
-          onImportDirectory={() => void library.importDirectory()}
+    <CoverRevisionContext.Provider value={library.coverRevision}>
+      <div className="h-screen w-screen nanmu-canvas text-[var(--text-primary)] overflow-hidden flex relative">
+        <audio
+          ref={player.audioRef}
+          onPlay={player.audioHandlers.onPlay}
+          onPause={player.audioHandlers.onPause}
+          onEnded={player.audioHandlers.onEnded}
+          onLoadedMetadata={player.audioHandlers.onLoadedMetadata}
+          onTimeUpdate={player.audioHandlers.onTimeUpdate}
+          onError={player.audioHandlers.onError}
         />
 
-        {activeView === 'settings' ? (
-          <SettingsView
-            settings={settingsMgr.settings}
-            shortcutEnv={settingsMgr.shortcutEnv}
-            shortcutErrors={settingsMgr.shortcutErrors}
-            libraryDirs={library.libraryDirs}
-            isScanning={library.isScanning}
-            cacheStats={library.cacheStats}
-            onSelectTheme={(t) => void settingsMgr.setTheme(t)}
-            onToggleSidebarCollapsed={() => void settingsMgr.toggleSidebarCollapsed()}
-            onToggleCloseToTray={() => void settingsMgr.toggleCloseToTray()}
-            onToggleAutoStart={() => void settingsMgr.toggleAutoStart()}
-            onChangeFadeDurationMs={(ms) => void settingsMgr.setFadeDurationMs(ms)}
-            onToggleShowLyricTimestamps={() => void settingsMgr.toggleShowLyricTimestamps()}
-            onToggleShowLyricTranslation={() => void settingsMgr.toggleShowLyricTranslation()}
-            onChangeLyricOffsetMs={(ms) => void settingsMgr.setLyricOffsetMs(ms)}
-            onUpdateShortcut={settingsMgr.updateShortcut}
-            onResetShortcuts={settingsMgr.resetShortcuts}
-            onOpenWaylandShortcutConfig={settingsMgr.openWaylandShortcutConfig}
-            onImportDirectory={() => void library.importDirectory()}
-            onRemoveDirectory={(dir) => void library.removeDirectory(dir)}
-            onRescanLibrary={() => void library.rescanLibrary()}
-            onClearCoverCache={() => void library.handleClearCoverCache()}
-            onRecordingChange={setIsRecordingShortcut}
-          />
-        ) : activeView === 'about' ? (
-          <AboutView
-            trackCount={library.tracks.length}
-            folderCount={library.libraryDirs.length}
-            cacheStats={library.cacheStats}
-          />
-        ) : (
-          <LibraryView
-            tracks={library.tracks}
-            activeView={activeView}
-            selectedGroup={selectedGroup}
-            onSelectGroup={setSelectedGroup}
-            searchQuery={searchQuery}
-            sortKey={sortKey}
-            onSortChange={setSortKey}
-            layoutMode={layoutMode}
-            onLayoutChange={setLayoutMode}
-            currentTrackId={player.currentTrackId}
-            isPlaying={player.isPlaying}
-            onPlayTrack={player.playTrack}
-            onEnqueueNext={player.enqueueNext}
-            onImportDirectory={() => void library.importDirectory()}
-            onLoadPreviewDemo={library.loadPreviewDemo}
-          />
-        )}
+        {/* 左侧可折叠导航栏 */}
+        <Sidebar
+          activeView={activeView}
+          collapsed={settingsMgr.settings.sidebarCollapsed}
+          onToggleCollapse={() => void settingsMgr.toggleSidebarCollapsed()}
+          onSelectView={handleSelectView}
+          totalTracks={library.tracks.length}
+          artistCount={artistCount}
+          albumCount={albumCount}
+          folderCount={library.libraryDirs.length}
+          isScanning={library.isScanning}
+          onRescan={() => void library.rescanLibrary()}
+        />
 
-        <PlayerBar
+        {/* 右侧：全局顶栏 + 主页面视图 + 底部播控坞 */}
+        <main className="flex-1 flex flex-col min-w-0 min-h-0 relative">
+          <TopBar
+            searchQuery={searchQuery}
+            onSearchChange={handleGlobalSearchChange}
+            searchInputRef={searchInputRef}
+            theme={settingsMgr.settings.theme}
+            onToggleTheme={() => void settingsMgr.toggleTheme()}
+            hasTracks={library.tracks.length > 0}
+            isScanning={library.isScanning}
+            onRescan={() => void library.rescanLibrary()}
+            onImportDirectory={() => void library.importDirectory()}
+          />
+
+          {activeView === 'settings' ? (
+            <SettingsView
+              settings={settingsMgr.settings}
+              shortcutEnv={settingsMgr.shortcutEnv}
+              shortcutErrors={settingsMgr.shortcutErrors}
+              libraryDirs={library.libraryDirs}
+              isScanning={library.isScanning}
+              cacheStats={library.cacheStats}
+              onSelectTheme={(t) => void settingsMgr.setTheme(t)}
+              onToggleSidebarCollapsed={() => void settingsMgr.toggleSidebarCollapsed()}
+              onToggleCloseToTray={() => void settingsMgr.toggleCloseToTray()}
+              onToggleAutoStart={() => void settingsMgr.toggleAutoStart()}
+              onChangeFadeDurationMs={(ms) => void settingsMgr.setFadeDurationMs(ms)}
+              onToggleShowLyricTimestamps={() => void settingsMgr.toggleShowLyricTimestamps()}
+              onToggleShowLyricTranslation={() => void settingsMgr.toggleShowLyricTranslation()}
+              onChangeLyricOffsetMs={(ms) => void settingsMgr.setLyricOffsetMs(ms)}
+              onToggleSyncEnabled={() => void settingsMgr.toggleSyncEnabled()}
+              onChangeSyncEndpoint={(endpoint) => void settingsMgr.setSyncEndpoint(endpoint)}
+              onChangeSyncToken={(token) => void settingsMgr.setSyncToken(token)}
+              onUpdateShortcut={settingsMgr.updateShortcut}
+              onResetShortcuts={settingsMgr.resetShortcuts}
+              onOpenWaylandShortcutConfig={settingsMgr.openWaylandShortcutConfig}
+              onImportDirectory={() => void library.importDirectory()}
+              onRemoveDirectory={(dir) => void library.removeDirectory(dir)}
+              onRescanLibrary={() => void library.rescanLibrary()}
+              onClearCoverCache={() => void library.handleClearCoverCache()}
+              onRecordingChange={setIsRecordingShortcut}
+            />
+          ) : activeView === 'about' ? (
+            <AboutView
+              trackCount={library.tracks.length}
+              folderCount={library.libraryDirs.length}
+              cacheStats={library.cacheStats}
+            />
+          ) : (
+            <LibraryView
+              tracks={library.tracks}
+              activeView={activeView}
+              selectedGroup={selectedGroup}
+              onSelectGroup={setSelectedGroup}
+              searchQuery={searchQuery}
+              sortKey={sortKey}
+              onSortChange={setSortKey}
+              layoutMode={layoutMode}
+              onLayoutChange={setLayoutMode}
+              currentTrackId={player.currentTrackId}
+              isPlaying={player.isPlaying}
+              onPlayTrack={player.playTrack}
+              onEnqueueNext={player.enqueueNext}
+              onImportDirectory={() => void library.importDirectory()}
+              onLoadPreviewDemo={library.loadPreviewDemo}
+            />
+          )}
+
+          <PlayerBar
+            currentTrack={player.currentTrack}
+            isPlaying={player.isPlaying}
+            playMode={player.playMode}
+            currentTime={player.currentTime}
+            duration={player.duration}
+            progressPercent={player.progressPercent}
+            volume={player.volume}
+            muted={player.muted}
+            queueCount={player.queue.length}
+            onTogglePlay={player.togglePlay}
+            onPrev={player.handlePrev}
+            onNext={() => player.handleNext(false)}
+            onCyclePlayMode={player.cyclePlayMode}
+            onSeekStart={player.beginSeek}
+            onSeekChange={player.previewSeek}
+            onSeekEnd={player.commitSeek}
+            onVolumeChange={player.updateVolume}
+            onToggleMute={player.toggleMute}
+            onOpenDetail={() => setIsDetailOpen(true)}
+            onOpenQueue={() => setIsQueueOpen(true)}
+            onNotify={notify}
+          />
+        </main>
+
+        {/* 全屏歌词详情页 */}
+        <LyricDetailView
+          isOpen={isDetailOpen}
+          onClose={() => setIsDetailOpen(false)}
+          audioRef={player.audioRef}
           currentTrack={player.currentTrack}
           isPlaying={player.isPlaying}
           playMode={player.playMode}
           currentTime={player.currentTime}
           duration={player.duration}
           progressPercent={player.progressPercent}
-          volume={player.volume}
-          muted={player.muted}
-          queueCount={player.queue.length}
+          theme={settingsMgr.settings.theme}
+          showLyricTimestamps={settingsMgr.settings.showLyricTimestamps}
+          showLyricTranslation={settingsMgr.settings.showLyricTranslation}
+          onToggleLyricTranslation={() => void settingsMgr.toggleShowLyricTranslation()}
+          lyricOffsetMs={settingsMgr.settings.lyricOffsetMs}
+          onChangeLyricOffsetMs={(ms) => void settingsMgr.setLyricOffsetMs(ms)}
+          parsedLyrics={player.parsedLyrics}
+          activeLyricIdx={player.activeLyricIdx}
+          lyricsLoading={player.lyricsLoading}
           onTogglePlay={player.togglePlay}
           onPrev={player.handlePrev}
           onNext={() => player.handleNext(false)}
           onCyclePlayMode={player.cyclePlayMode}
-          onSeekStart={() => player.setIsDragging(true)}
-          onSeekChange={(sec) => {
-            player.setCurrentTime(sec);
+          onSeekStart={player.beginSeek}
+          onSeekChange={player.previewSeek}
+          onSeekEnd={player.commitSeek}
+          onSeekLyric={(sec) => {
             player.seekTo(sec);
+            if (!player.isPlaying) {
+              player.togglePlay();
+            }
           }}
-          onSeekEnd={() => player.setIsDragging(false)}
-          onVolumeChange={player.updateVolume}
-          onToggleMute={player.toggleMute}
-          onOpenDetail={() => setIsDetailOpen(true)}
           onOpenQueue={() => setIsQueueOpen(true)}
-          onNotify={notify}
         />
-      </main>
 
-      {/* 全屏歌词详情页 */}
-      <LyricDetailView
-        isOpen={isDetailOpen}
-        onClose={() => setIsDetailOpen(false)}
-        audioRef={player.audioRef}
-        currentTrack={player.currentTrack}
-        isPlaying={player.isPlaying}
-        playMode={player.playMode}
-        currentTime={player.currentTime}
-        duration={player.duration}
-        progressPercent={player.progressPercent}
-        theme={settingsMgr.settings.theme}
-        showLyricTimestamps={settingsMgr.settings.showLyricTimestamps}
-        showLyricTranslation={settingsMgr.settings.showLyricTranslation}
-        onToggleLyricTranslation={() => void settingsMgr.toggleShowLyricTranslation()}
-        lyricOffsetMs={settingsMgr.settings.lyricOffsetMs}
-        onChangeLyricOffsetMs={(ms) => void settingsMgr.setLyricOffsetMs(ms)}
-        parsedLyrics={player.parsedLyrics}
-        activeLyricIdx={activeLyricIdx}
-        lyricsLoading={player.lyricsLoading}
-        onTogglePlay={player.togglePlay}
-        onPrev={player.handlePrev}
-        onNext={() => player.handleNext(false)}
-        onCyclePlayMode={player.cyclePlayMode}
-        onSeekStart={() => player.setIsDragging(true)}
-        onSeekChange={(sec) => {
-          player.setCurrentTime(sec);
-          player.seekTo(sec);
-        }}
-        onSeekEnd={() => player.setIsDragging(false)}
-        onSeekLyric={(sec) => {
-          player.seekTo(sec);
-          if (!player.isPlaying) {
-            player.togglePlay();
-          }
-        }}
-        onOpenQueue={() => setIsQueueOpen(true)}
-      />
+        {/* 播放队列抽屉 */}
+        <QueueDrawer
+          isOpen={isQueueOpen}
+          onClose={() => setIsQueueOpen(false)}
+          queue={player.queue}
+          currentTrackId={player.currentTrackId}
+          isPlaying={player.isPlaying}
+          onPlayTrack={(track) => player.playTrack(track)}
+          onRemoveTrack={player.removeFromQueue}
+          onResetQueue={player.resetQueueToLibrary}
+        />
 
-      {/* 播放队列抽屉 */}
-      <QueueDrawer
-        isOpen={isQueueOpen}
-        onClose={() => setIsQueueOpen(false)}
-        queue={player.queue}
-        currentTrackId={player.currentTrackId}
-        isPlaying={player.isPlaying}
-        onPlayTrack={(track) => player.playTrack(track)}
-        onRemoveTrack={player.removeFromQueue}
-        onResetQueue={player.resetQueueToLibrary}
-      />
-
-      {/* 轻提示 */}
-      <Toast toast={toast} />
-    </div>
+        {/* 轻提示 */}
+        <Toast toast={toast} />
+      </div>
+    </CoverRevisionContext.Provider>
   );
 };
 

@@ -1,6 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useState } from 'react';
 import logo from '../assets/logo.png';
 import { resolveAssetUrl } from '../services/tauriBridge';
+
+export const CoverRevisionContext = createContext<number>(0);
 
 interface CoverImageProps {
   coverPath?: string | null;
@@ -21,12 +23,13 @@ export const CoverImage: React.FC<CoverImageProps> = ({
   fallbackIcon,
   lazy = true,
 }) => {
-  const src = resolveAssetUrl(coverPath);
+  const coverRevision = useContext(CoverRevisionContext);
+  const src = resolveAssetUrl(coverPath, coverRevision);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     setFailed(false);
-  }, [src]);
+  }, [src, coverRevision]);
 
   if (!src || failed) {
     return (

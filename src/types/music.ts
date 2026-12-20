@@ -70,6 +70,10 @@ export interface AppSettings {
   /** Audio fade-in / fade-out duration in ms (0 disables fade) */
   fadeDurationMs: number;
   shortcuts: ShortcutMap;
+  /** Optional, disabled-by-default Now Playing status sync to user's my-web site */
+  syncEnabled: boolean;
+  syncEndpoint: string;
+  syncToken: string;
 }
 
 export interface PlaybackSnapshot {
@@ -113,4 +117,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   lyricOffsetMs: 0,
   fadeDurationMs: 250,
   shortcuts: { ...DEFAULT_SHORTCUTS },
+  syncEnabled: false,
+  syncEndpoint: '',
+  syncToken: '',
 };

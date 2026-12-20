@@ -7,12 +7,14 @@ import {
   Keyboard,
   Moon,
   Power,
+  Radio,
   RefreshCw,
   RotateCcw,
   Settings,
   Sun,
   Trash2,
 } from 'lucide-react';
+import { isValidSyncEndpoint } from '../services/myWebSync';
 import { exitApplication, isTauriRuntime } from '../services/tauriBridge';
 import type {
   AppSettings,
@@ -39,6 +41,9 @@ interface SettingsViewProps {
   onToggleShowLyricTimestamps: () => void;
   onToggleShowLyricTranslation: () => void;
   onChangeLyricOffsetMs: (nextMs: number) => void;
+  onToggleSyncEnabled: () => void;
+  onChangeSyncEndpoint: (endpoint: string) => void;
+  onChangeSyncToken: (token: string) => void;
   onUpdateShortcut: (action: ShortcutAction, accelerator: string) => Promise<boolean>;
   onResetShortcuts: () => Promise<void>;
   onOpenWaylandShortcutConfig: () => Promise<void>;
@@ -96,6 +101,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onToggleShowLyricTimestamps,
   onToggleShowLyricTranslation,
   onChangeLyricOffsetMs,
+  onToggleSyncEnabled,
+  onChangeSyncEndpoint,
+  onChangeSyncToken,
   onUpdateShortcut,
   onResetShortcuts,
   onOpenWaylandShortcutConfig,
@@ -107,6 +115,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 }) => {
   const [recordingAction, setRecordingAction] = useState<ShortcutAction | null>(null);
   const [recordHint, setRecordHint] = useState<string | null>(null);
+  const [endpointDraft, setEndpointDraft] = useState(settings.syncEndpoint);
+  const [tokenDraft, setTokenDraft] = useState(settings.syncToken);
+
+  useEffect(() => {
+    setEndpointDraft(settings.syncEndpoint);
+  }, [settings.syncEndpoint]);
+
+  useEffect(() => {
+    setTokenDraft(settings.syncToken);
+  }, [settings.syncToken]);
+
+  const trimmedEndpoint = endpointDraft.trim();
+  const endpointValid = !trimmedEndpoint || isValidSyncEndpoint(trimmedEndpoint);
 
   useEffect(() => {
     onRecordingChange?.(recordingAction !== null);
@@ -577,6 +598,95 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               );
             })}
+          </div>
+        </section>
+
+        {/* 6. 同步听歌状态到 my-web（默认关闭、隐私脱敏） */}
+        <section className="space-y-3">
+          <h3 className="text-[11px] font-bold uppercase tracking-[0.2em] text-[var(--text-faint)]">
+            扩展同步（可选）
+          </h3>
+          <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-4">
+            <div className="flex items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <div className="p-2 rounded-xl bg-[var(--accent-soft)] text-[var(--accent-light)] shrink-0 mt-0.5">
+                  <Radio size={16} />
+                </div>
+                <div>
+                  <p className="text-sm font-medium text-[var(--text-primary)]">
+                    同步听歌状态到 my-web
+                  </p>
+                  <p className="text-xs text-[var(--text-muted)] mt-0.5 leading-relaxed">
+                    默认关闭以保持纯粹离线体验。开启后仅在切歌或播控切换时节流推送脱敏元数据（曲名、歌手、专辑、音质徽标、时长与播放状态），绝不上传本地路径、封面路径或媒体服务令牌。
+                  </p>
+                </div>
+              </div>
+              <ToggleSwitch
+                checked={settings.syncEnabled}
+                onToggle={onToggleSyncEnabled}
+                label="同步听歌状态到 my-web"
+              />
+            </div>
+
+            {settings.syncEnabled && (
+              <div className="pt-3 border-t border-[var(--border-subtle)] grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="nanmu-sync-endpoint"
+                    className="block text-xs font-medium text-[var(--text-secondary)]"
+                  >
+                    同步接口地址 (HTTPS / 本地回环)
+                  </label>
+                  <input
+                    id="nanmu-sync-endpoint"
+                    type="url"
+                    value={endpointDraft}
+                    onChange={(e) => setEndpointDraft(e.target.value)}
+                    onBlur={() => {
+                      const next = endpointDraft.trim();
+                      if (next !== settings.syncEndpoint) {
+                        onChangeSyncEndpoint(next);
+                      }
+                    }}
+                    placeholder="https://your-site.example/api/now-playing"
+                    className={`w-full px-3 py-2 rounded-xl text-xs font-mono bg-[var(--bg-input)] border text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-soft)] transition-colors ${
+                      endpointValid
+                        ? 'border-[var(--border-subtle)] focus:border-[var(--border-strong)]'
+                        : 'border-amber-500/60 focus:border-amber-500'
+                    }`}
+                  />
+                  {!endpointValid && (
+                    <p className="text-[11px] text-amber-500">
+                      请输入有效的 https:// 地址（或本地调试用 http://127.0.0.1 / http://localhost）
+                    </p>
+                  )}
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="nanmu-sync-token"
+                    className="block text-xs font-medium text-[var(--text-secondary)]"
+                  >
+                    接口鉴权令牌 (Bearer Token，可选)
+                  </label>
+                  <input
+                    id="nanmu-sync-token"
+                    type="password"
+                    autoComplete="off"
+                    value={tokenDraft}
+                    onChange={(e) => setTokenDraft(e.target.value)}
+                    onBlur={() => {
+                      const next = tokenDraft.trim();
+                      if (next !== settings.syncToken) {
+                        onChangeSyncToken(next);
+                      }
+                    }}
+                    placeholder="留空则不附带 Authorization 头"
+                    className="w-full px-3 py-2 rounded-xl text-xs font-mono bg-[var(--bg-input)] border border-[var(--border-subtle)] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:outline-none focus:border-[var(--border-strong)] focus:ring-2 focus:ring-[var(--accent-soft)] transition-colors"
+                  />
+                </div>
+              </div>
+            )}
           </div>
         </section>
       </div>

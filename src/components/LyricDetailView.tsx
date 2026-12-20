@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   ListMusic,
@@ -23,7 +23,7 @@ import {
   type LyricWord,
   type ParsedLyrics,
 } from '../utils/lrc';
-import { CoverImage } from './CoverImage';
+import { CoverImage, CoverRevisionContext } from './CoverImage';
 
 const KARAOKE_PALETTES: Record<
   ThemeMode,
@@ -49,7 +49,7 @@ interface KaraokeLineProps {
   words: LyricWord[];
   audioRef: React.RefObject<HTMLAudioElement | null>;
   isPlaying: boolean;
-  currentTime: number;
+  pausedTime?: number;
   lyricOffsetMs: number;
   theme: ThemeMode;
 }
@@ -59,11 +59,13 @@ interface KaraokeLineProps {
  * Strictly driven by official `<mm:ss.xx>` WordSpan `[start, end]` bounds.
  */
 const KaraokeLine: React.FC<KaraokeLineProps> = React.memo(
-  ({ words, audioRef, isPlaying, currentTime, lyricOffsetMs, theme }) => {
+  ({ words, audioRef, isPlaying, pausedTime, lyricOffsetMs, theme }) => {
     const spanRefs = useRef<Array<HTMLSpanElement | null>>([]);
     const spanStateRef = useRef<Int8Array>(new Int8Array(0));
     const offsetSecRef = useRef(lyricOffsetMs / 1000);
     offsetSecRef.current = lyricOffsetMs / 1000;
+    const pausedTimeRef = useRef(pausedTime);
+    pausedTimeRef.current = pausedTime;
     const palette = KARAOKE_PALETTES[theme];
 
     const paintAtTime = useCallback(
@@ -120,10 +122,31 @@ const KaraokeLine: React.FC<KaraokeLineProps> = React.memo(
       [words, palette],
     );
 
+    // Reset span state cache and repaint synchronously ONLY when words, offset, or theme change
     useEffect(() => {
       spanStateRef.current = new Int8Array(words.length).fill(-1);
-      paintAtTime(audioRef.current?.currentTime ?? currentTime);
-    }, [words, currentTime, lyricOffsetMs, theme, audioRef, paintAtTime]);
+      paintAtTime(audioRef.current?.currentTime ?? pausedTimeRef.current ?? 0);
+    }, [words, lyricOffsetMs, theme, audioRef, paintAtTime]);
+
+    // Repaint synchronously while paused (e.g. scrubbing the progress bar when paused)
+    useEffect(() => {
+      if (!isPlaying && pausedTime !== undefined) {
+        paintAtTime(pausedTime);
+      }
+    }, [isPlaying, pausedTime, paintAtTime]);
+
+    // Repaint immediately after any audio seek (slider commit, lyric click, MediaSession seek)
+    useEffect(() => {
+      const audio = audioRef.current;
+      if (!audio) return;
+      const onSeeked = () => {
+        paintAtTime(audio.currentTime);
+      };
+      audio.addEventListener('seeked', onSeeked);
+      return () => {
+        audio.removeEventListener('seeked', onSeeked);
+      };
+    }, [audioRef, paintAtTime]);
 
     useEffect(() => {
       if (!isPlaying) return;
@@ -169,7 +192,7 @@ interface LyricRowProps {
   showTranslation: boolean;
   audioRef: React.RefObject<HTMLAudioElement | null>;
   isPlaying: boolean;
-  currentTime: number;
+  pausedTime?: number;
   lyricOffsetMs: number;
   theme: ThemeMode;
   onSelect: (time: number) => void;
@@ -185,7 +208,7 @@ const LyricRow: React.FC<LyricRowProps> = React.memo(
     showTranslation,
     audioRef,
     isPlaying,
-    currentTime,
+    pausedTime,
     lyricOffsetMs,
     theme,
     onSelect,
@@ -239,7 +262,7 @@ const LyricRow: React.FC<LyricRowProps> = React.memo(
                   words={line.words!}
                   audioRef={audioRef}
                   isPlaying={isPlaying}
-                  currentTime={currentTime}
+                  pausedTime={pausedTime}
                   lyricOffsetMs={lyricOffsetMs}
                   theme={theme}
                 />
@@ -290,7 +313,7 @@ interface LyricDetailViewProps {
   onCyclePlayMode: () => void;
   onSeekStart: () => void;
   onSeekChange: (seconds: number) => void;
-  onSeekEnd: () => void;
+  onSeekEnd: (seconds?: number) => void;
   onSeekLyric: (seconds: number) => void;
   onOpenQueue: () => void;
 }
@@ -334,7 +357,8 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
   const [isOffsetOpen, setIsOffsetOpen] = useState(false);
   const [activeLyricIdx, setActiveLyricIdx] = useState(fallbackActiveIdx);
 
-  const coverUrl = resolveAssetUrl(currentTrack?.coverPath);
+  const coverRevision = useContext(CoverRevisionContext);
+  const coverUrl = resolveAssetUrl(currentTrack?.coverPath, coverRevision);
   const ambientUrl = useAmbientCover(shouldRender ? coverUrl : undefined);
   const badge = currentTrack ? formatAudioBadge(currentTrack) : null;
 
@@ -714,23 +738,26 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
                   </div>
                 )}
 
-                {parsedLyrics.lines.map((line, idx) => (
-                  <LyricRow
-                    key={`${line.time}-${idx}`}
-                    idx={idx}
-                    line={line}
-                    synced={parsedLyrics.synced}
-                    isActive={parsedLyrics.synced && activeLyricIdx === idx}
-                    showTimestamp={showLyricTimestamps}
-                    showTranslation={showLyricTranslation}
-                    audioRef={audioRef}
-                    isPlaying={isPlaying}
-                    currentTime={currentTime}
-                    lyricOffsetMs={lyricOffsetMs}
-                    theme={theme}
-                    onSelect={handleSelectLyric}
-                  />
-                ))}
+                {parsedLyrics.lines.map((line, idx) => {
+                  const rowActive = parsedLyrics.synced && activeLyricIdx === idx;
+                  return (
+                    <LyricRow
+                      key={`${line.time}-${idx}`}
+                      idx={idx}
+                      line={line}
+                      synced={parsedLyrics.synced}
+                      isActive={rowActive}
+                      showTimestamp={showLyricTimestamps}
+                      showTranslation={showLyricTranslation}
+                      audioRef={audioRef}
+                      isPlaying={rowActive ? isPlaying : false}
+                      pausedTime={rowActive && !isPlaying ? currentTime : undefined}
+                      lyricOffsetMs={lyricOffsetMs}
+                      theme={theme}
+                      onSelect={handleSelectLyric}
+                    />
+                  );
+                })}
               </div>
             )}
           </div>
@@ -749,8 +776,8 @@ export const LyricDetailView: React.FC<LyricDetailViewProps> = ({
               disabled={!currentTrack}
               onPointerDown={onSeekStart}
               onMouseDown={onSeekStart}
-              onPointerUp={onSeekEnd}
-              onMouseUp={onSeekEnd}
+              onPointerUp={(e) => onSeekEnd(parseFloat(e.currentTarget.value))}
+              onMouseUp={(e) => onSeekEnd(parseFloat(e.currentTarget.value))}
               onChange={(e) => onSeekChange(parseFloat(e.target.value))}
               style={{
                 background: `linear-gradient(to right, var(--slider-fill-start) 0%, var(--slider-fill-end) ${progressPercent}%, var(--slider-track) ${progressPercent}%)`,

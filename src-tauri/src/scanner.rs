@@ -1,10 +1,15 @@
-use crate::lyrics::find_sidecar_lrc;
 use crate::models::{CacheStats, ScanResult, Track};
-use lofty::{prelude::*, probe::Probe, tag::ItemKey};
+use lofty::{
+    picture::{Picture, PictureType},
+    prelude::*,
+    probe::Probe,
+    tag::ItemKey,
+};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use walkdir::WalkDir;
 
 const SUPPORTED_EXTENSIONS: &[&str] = &["mp3", "wav", "flac", "m4a", "aac", "ogg", "opus"];
@@ -19,6 +24,14 @@ const FOLDER_COVER_CANDIDATES: &[&str] = &[
     "front.jpg",
     "front.png",
 ];
+
+static COVER_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Default)]
+struct DirAssets {
+    folder_cover: Option<String>,
+    lrc_stems: HashSet<String>,
+}
 
 fn hash_hex(bytes: &[u8], hex_len: usize) -> String {
     let mut hasher = Sha256::new();
@@ -45,6 +58,14 @@ fn mime_to_ext(mime: Option<&str>) -> &'static str {
     }
 }
 
+fn select_best_picture(pictures: &[Picture]) -> Option<&Picture> {
+    pictures
+        .iter()
+        .find(|p| p.pic_type() == PictureType::CoverFront)
+        .or_else(|| pictures.first())
+}
+
+/// Write cover image bytes to disk atomically (temp file + rename) to avoid corrupt partial files.
 fn cache_cover_bytes(cover_cache_dir: &Path, data: &[u8], mime: Option<&str>) -> Option<String> {
     if data.is_empty() {
         return None;
@@ -53,41 +74,67 @@ fn cache_cover_bytes(cover_cache_dir: &Path, data: &[u8], mime: Option<&str>) ->
     let ext = mime_to_ext(mime);
     let target = cover_cache_dir.join(format!("{}.{}", hash, ext));
     if !target.exists() {
-        if fs::write(&target, data).is_err() {
+        let seq = COVER_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = cover_cache_dir.join(format!(
+            ".{}.{}.tmp.{}.{}",
+            hash,
+            ext,
+            std::process::id(),
+            seq
+        ));
+        if fs::write(&tmp_path, data).is_err() {
+            let _ = fs::remove_file(&tmp_path);
             return None;
+        }
+        if fs::rename(&tmp_path, &target).is_err() {
+            let _ = fs::remove_file(&tmp_path);
+            if !target.exists() {
+                return None;
+            }
         }
     }
     Some(target.to_string_lossy().into_owned())
 }
 
-fn find_folder_cover(dir: &Path, cache: &mut HashMap<PathBuf, Option<String>>) -> Option<String> {
-    if let Some(cached) = cache.get(dir) {
-        return cached.clone();
-    }
-
-    let mut found = None;
-    if let Ok(entries) = fs::read_dir(dir) {
-        let mut candidates: Vec<(usize, PathBuf)> = Vec::new();
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if !p.is_file() {
-                continue;
-            }
-            if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
-                let lower = name.to_lowercase();
-                if let Some(priority) = FOLDER_COVER_CANDIDATES.iter().position(|c| *c == lower) {
-                    candidates.push((priority, p));
+/// Read each directory AT MOST ONCE to collect both its best folder cover and all `.lrc` stems.
+fn get_dir_assets<'a>(
+    dir: &Path,
+    cache: &'a mut HashMap<PathBuf, DirAssets>,
+) -> &'a DirAssets {
+    if !cache.contains_key(dir) {
+        let mut assets = DirAssets::default();
+        if let Ok(entries) = fs::read_dir(dir) {
+            let mut cover_candidates: Vec<(usize, PathBuf)> = Vec::new();
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if !p.is_file() {
+                    continue;
+                }
+                if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
+                    if ext.eq_ignore_ascii_case("lrc") {
+                        if let Some(stem) = p.file_stem() {
+                            assets.lrc_stems.insert(stem.to_string_lossy().to_lowercase());
+                        }
+                        continue;
+                    }
+                }
+                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                    let lower = name.to_lowercase();
+                    if let Some(priority) =
+                        FOLDER_COVER_CANDIDATES.iter().position(|c| *c == lower)
+                    {
+                        cover_candidates.push((priority, p));
+                    }
                 }
             }
+            cover_candidates.sort_by_key(|(prio, _)| *prio);
+            if let Some((_, best)) = cover_candidates.into_iter().next() {
+                assets.folder_cover = Some(best.to_string_lossy().into_owned());
+            }
         }
-        candidates.sort_by_key(|(prio, _)| *prio);
-        if let Some((_, best)) = candidates.into_iter().next() {
-            found = Some(best.to_string_lossy().into_owned());
-        }
+        cache.insert(dir.to_path_buf(), assets);
     }
-
-    cache.insert(dir.to_path_buf(), found.clone());
-    found
+    cache.get(dir).expect("dir assets just inserted")
 }
 
 fn is_supported_audio(path: &Path) -> Option<String> {
@@ -112,14 +159,17 @@ fn is_hidden(entry: &walkdir::DirEntry) -> bool {
 
 /// Recursively scan multiple directories for supported audio files,
 /// caching embedded cover images on disk to avoid massive Base64 IPC payloads.
-pub fn scan_directories(dir_paths: &[String], cover_cache_dir: &Path) -> Result<ScanResult, String> {
+pub fn scan_directories(
+    dir_paths: &[String],
+    cover_cache_dir: &Path,
+) -> Result<ScanResult, String> {
     fs::create_dir_all(cover_cache_dir).map_err(|e| format!("无法创建封面缓存目录: {}", e))?;
 
     let mut tracks = Vec::new();
     let mut scanned_dirs = Vec::new();
     let mut missing_dirs = Vec::new();
     let mut seen_paths: HashSet<String> = HashSet::new();
-    let mut folder_cover_cache: HashMap<PathBuf, Option<String>> = HashMap::new();
+    let mut dir_assets_cache: HashMap<PathBuf, DirAssets> = HashMap::new();
 
     for raw_dir in dir_paths {
         let dir_path = Path::new(raw_dir);
@@ -196,7 +246,7 @@ pub fn scan_directories(dir_paths: &[String], cover_cache_dir: &Path) -> Result<
                             album = trimmed.to_string();
                         }
                     }
-                    if let Some(picture) = tag.pictures().first() {
+                    if let Some(picture) = select_best_picture(tag.pictures()) {
                         let mime = picture.mime_type().map(|m| m.to_string());
                         cover_path =
                             cache_cover_bytes(cover_cache_dir, picture.data(), mime.as_deref());
@@ -210,13 +260,21 @@ pub fn scan_directories(dir_paths: &[String], cover_cache_dir: &Path) -> Result<
                 });
             }
 
-            if cover_path.is_none() {
-                if let Some(parent) = path.parent() {
-                    cover_path = find_folder_cover(parent, &mut folder_cover_cache);
+            let mut has_sidecar_lrc = false;
+            if let Some(parent) = path.parent() {
+                let dir_assets = get_dir_assets(parent, &mut dir_assets_cache);
+                if cover_path.is_none() {
+                    cover_path = dir_assets.folder_cover.clone();
+                }
+                if !has_embedded_lyrics {
+                    if let Some(stem) = path.file_stem() {
+                        let lower_stem = stem.to_string_lossy().to_lowercase();
+                        has_sidecar_lrc = dir_assets.lrc_stems.contains(&lower_stem);
+                    }
                 }
             }
 
-            let has_lyrics = has_embedded_lyrics || find_sidecar_lrc(path).is_some();
+            let has_lyrics = has_embedded_lyrics || has_sidecar_lrc;
             let path_str = path.to_string_lossy().into_owned();
             let id = hash_hex(canonical_key.as_bytes(), 16);
 
@@ -259,6 +317,14 @@ pub fn get_cache_stats(cover_cache_dir: &Path) -> CacheStats {
     let mut total_bytes = 0u64;
     if let Ok(entries) = fs::read_dir(cover_cache_dir) {
         for entry in entries.flatten() {
+            if entry
+                .file_name()
+                .to_str()
+                .map(|n| n.starts_with('.'))
+                .unwrap_or(false)
+            {
+                continue;
+            }
             if let Ok(meta) = entry.metadata() {
                 if meta.is_file() {
                     file_count += 1;
@@ -291,6 +357,7 @@ pub fn clear_cache_dir(cover_cache_dir: &Path) -> Result<usize, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lofty::picture::MimeType;
 
     #[test]
     fn hash_hex_is_deterministic_and_exact_length() {
@@ -309,21 +376,70 @@ mod tests {
     }
 
     #[test]
-    fn scans_nested_directories_and_deduplicates() {
+    fn prefers_cover_front_picture_over_other_types() {
+        let back = Picture::new_unchecked(
+            PictureType::CoverBack,
+            Some(MimeType::Jpeg),
+            None,
+            b"back-img".to_vec(),
+        );
+        let front = Picture::new_unchecked(
+            PictureType::CoverFront,
+            Some(MimeType::Png),
+            None,
+            b"front-img".to_vec(),
+        );
+        let pics = vec![back.clone(), front];
+        let best = select_best_picture(&pics).unwrap();
+        assert_eq!(best.pic_type(), PictureType::CoverFront);
+        assert_eq!(best.data(), b"front-img");
+
+        // Fallback to first picture when CoverFront is absent
+        let fallback_only = vec![back];
+        let best_fallback = select_best_picture(&fallback_only).unwrap();
+        assert_eq!(best_fallback.pic_type(), PictureType::CoverBack);
+    }
+
+    #[test]
+    fn writes_cover_cache_atomically_without_leaving_temp_files() {
         let temp = std::env::temp_dir().join(format!(
-            "nanmu_scan_test_{}",
+            "nanmu_atomic_cover_test_{}",
             std::process::id()
         ));
+        let _ = fs::remove_dir_all(&temp);
+        fs::create_dir_all(&temp).unwrap();
+
+        let first = cache_cover_bytes(&temp, b"fake-png-data", Some("image/png")).unwrap();
+        let second = cache_cover_bytes(&temp, b"fake-png-data", Some("image/png")).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(fs::read(&first).unwrap(), b"fake-png-data");
+
+        let entries: Vec<String> = fs::read_dir(&temp)
+            .unwrap()
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
+        assert_eq!(entries.len(), 1);
+        assert!(!entries[0].contains(".tmp."));
+
+        let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn scans_nested_directories_caches_lrc_case_insensitively_and_deduplicates() {
+        let temp = std::env::temp_dir().join(format!("nanmu_scan_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&temp);
         let nested = temp.join("ArtistA").join("Album1");
         let cache_dir = temp.join("cache");
         fs::create_dir_all(&nested).unwrap();
 
         let song = nested.join("01 - Mountain Stream.flac");
-        let lrc = nested.join("01 - Mountain Stream.lrc");
+        let lrc = nested.join("01 - mountain stream.LRC");
+        let song_no_lrc = nested.join("02 - Silent Wind.mp3");
         let cover = nested.join("cover.jpg");
         fs::write(&song, b"not-a-real-flac").unwrap();
         fs::write(&lrc, b"[00:01.00]Mountain stream").unwrap();
+        fs::write(&song_no_lrc, b"not-a-real-mp3").unwrap();
         fs::write(&cover, b"fake-jpg").unwrap();
 
         let dirs = vec![
@@ -331,12 +447,27 @@ mod tests {
             nested.to_string_lossy().into_owned(),
         ];
         let result = scan_directories(&dirs, &cache_dir).unwrap();
-        assert_eq!(result.tracks.len(), 1);
-        assert_eq!(result.tracks[0].name, "01 - Mountain Stream");
-        assert_eq!(result.tracks[0].format, "FLAC");
-        assert_eq!(result.tracks[0].file_size, Some(15));
-        assert!(result.tracks[0].has_lyrics);
-        assert!(result.tracks[0].cover_path.is_some());
+        assert_eq!(result.tracks.len(), 2);
+
+        let track1 = result
+            .tracks
+            .iter()
+            .find(|t| t.name == "01 - Mountain Stream")
+            .unwrap();
+        let track2 = result
+            .tracks
+            .iter()
+            .find(|t| t.name == "02 - Silent Wind")
+            .unwrap();
+
+        assert_eq!(track1.format, "FLAC");
+        assert_eq!(track1.file_size, Some(15));
+        assert!(track1.has_lyrics);
+        assert!(track1.cover_path.is_some());
+
+        assert_eq!(track2.format, "MP3");
+        assert!(!track2.has_lyrics);
+        assert!(track2.cover_path.is_some());
 
         let _ = fs::remove_dir_all(&temp);
     }

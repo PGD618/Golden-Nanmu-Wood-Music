@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { createDemoTracks } from '../services/demoData';
 import {
   clearCoverCache,
@@ -8,6 +8,7 @@ import {
   pickMusicDirectory,
   registerMediaPaths,
   scanMusicDirectories,
+  setMediaScope,
   storeGet,
   storeSet,
 } from '../services/tauriBridge';
@@ -26,6 +27,11 @@ export function useLibrary({ notify }: UseLibraryOptions) {
   const [isScanning, setIsScanning] = useState(false);
   const [hydrated, setHydrated] = useState(false);
   const [cacheStats, setCacheStats] = useState<CacheStats>({ fileCount: 0, totalBytes: 0 });
+  const [coverRevision, setCoverRevision] = useState(0);
+
+  const scanGenRef = useRef(0);
+  const libraryDirsRef = useRef<string[]>([]);
+  libraryDirsRef.current = libraryDirs;
 
   const refreshCacheStats = useCallback(async () => {
     try {
@@ -39,20 +45,29 @@ export function useLibrary({ notify }: UseLibraryOptions) {
   const runScan = useCallback(
     async (dirs: string[], silent = false) => {
       if (!isTauriRuntime()) return;
+      const gen = ++scanGenRef.current;
+
       if (dirs.length === 0) {
+        await setMediaScope([], []);
+        if (gen !== scanGenRef.current) return;
         setTracks([]);
-        await storeSet(KEY_TRACKS_CACHE, []);
+        setIsScanning(false);
+        await storeSet(KEY_TRACKS_CACHE, [], 'tracks');
         return;
       }
 
       setIsScanning(true);
       try {
         const result = await scanMusicDirectories(dirs);
+        if (gen !== scanGenRef.current) return;
+
         setTracks(result.tracks);
-        await storeSet(KEY_TRACKS_CACHE, result.tracks);
+        setCoverRevision((r) => r + 1);
+        await storeSet(KEY_TRACKS_CACHE, result.tracks, 'tracks');
+        if (gen !== scanGenRef.current) return;
         await refreshCacheStats();
 
-        if (!silent) {
+        if (!silent && gen === scanGenRef.current) {
           if (result.missingDirs.length > 0) {
             notify(
               `已扫描 ${result.tracks.length} 首曲目（${result.missingDirs.length} 个目录不可访问）`,
@@ -63,12 +78,15 @@ export function useLibrary({ notify }: UseLibraryOptions) {
           }
         }
       } catch (err) {
+        if (gen !== scanGenRef.current) return;
         console.error('扫描音乐目录失败:', err);
         if (!silent) {
           notify(`扫描音乐目录失败：${err instanceof Error ? err.message : String(err)}`, 'error');
         }
       } finally {
-        setIsScanning(false);
+        if (gen === scanGenRef.current) {
+          setIsScanning(false);
+        }
       }
     },
     [notify, refreshCacheStats],
@@ -82,8 +100,8 @@ export function useLibrary({ notify }: UseLibraryOptions) {
       await initMediaServer();
 
       const [savedDirs, savedTracks] = await Promise.all([
-        storeGet<string[]>(KEY_LIBRARY_DIRS),
-        storeGet<Track[]>(KEY_TRACKS_CACHE),
+        storeGet<string[]>(KEY_LIBRARY_DIRS, 'settings'),
+        storeGet<Track[]>(KEY_TRACKS_CACHE, 'tracks'),
       ]);
       if (!active) return;
 
@@ -100,6 +118,7 @@ export function useLibrary({ notify }: UseLibraryOptions) {
       }
       if (!active) return;
 
+      libraryDirsRef.current = dirs;
       setLibraryDirs(dirs);
       setTracks(cachedTracks);
       setHydrated(true);
@@ -110,7 +129,7 @@ export function useLibrary({ notify }: UseLibraryOptions) {
         await runScan(dirs, true);
       }
     };
-    init();
+    void init();
     return () => {
       active = false;
     };
@@ -125,29 +144,33 @@ export function useLibrary({ notify }: UseLibraryOptions) {
       const selected = await pickMusicDirectory();
       if (!selected) return;
 
-      const nextDirs = libraryDirs.includes(selected)
-        ? libraryDirs
-        : [...libraryDirs, selected];
+      const currentDirs = libraryDirsRef.current;
+      const nextDirs = currentDirs.includes(selected)
+        ? currentDirs
+        : [...currentDirs, selected];
 
+      libraryDirsRef.current = nextDirs;
       setLibraryDirs(nextDirs);
-      await storeSet(KEY_LIBRARY_DIRS, nextDirs);
+      await storeSet(KEY_LIBRARY_DIRS, nextDirs, 'settings');
       await runScan(nextDirs, false);
     } catch (err) {
       console.error('打开目录选择器失败:', err);
       notify('无法打开目录选择器', 'error');
     }
-  }, [libraryDirs, notify, runScan]);
+  }, [notify, runScan]);
 
   const removeDirectory = useCallback(
     async (dirPath: string) => {
-      const nextDirs = libraryDirs.filter((d) => d !== dirPath);
+      const nextDirs = libraryDirsRef.current.filter((d) => d !== dirPath);
+      libraryDirsRef.current = nextDirs;
       setLibraryDirs(nextDirs);
-      await storeSet(KEY_LIBRARY_DIRS, nextDirs);
+      await storeSet(KEY_LIBRARY_DIRS, nextDirs, 'settings');
       if (isTauriRuntime()) {
+        await setMediaScope(nextDirs, []);
         await runScan(nextDirs, false);
       }
     },
-    [libraryDirs, runScan],
+    [runScan],
   );
 
   const rescanLibrary = useCallback(async () => {
@@ -155,16 +178,18 @@ export function useLibrary({ notify }: UseLibraryOptions) {
       notify('浏览器预览模式不支持扫描本地文件系统', 'info');
       return;
     }
-    if (libraryDirs.length === 0) {
+    const currentDirs = libraryDirsRef.current;
+    if (currentDirs.length === 0) {
       notify('请先导入至少一个音乐文件夹', 'warning');
       return;
     }
-    await runScan(libraryDirs, false);
-  }, [libraryDirs, notify, runScan]);
+    await runScan(currentDirs, false);
+  }, [notify, runScan]);
 
   const handleClearCoverCache = useCallback(async () => {
     try {
       const removed = await clearCoverCache();
+      setCoverRevision((r) => r + 1);
       await refreshCacheStats();
       notify(`已清理 ${removed} 个封面缓存文件（下次扫描将按需重建）`, 'success');
     } catch (err) {
@@ -184,6 +209,7 @@ export function useLibrary({ notify }: UseLibraryOptions) {
     isScanning,
     hydrated,
     cacheStats,
+    coverRevision,
     importDirectory,
     removeDirectory,
     rescanLibrary,

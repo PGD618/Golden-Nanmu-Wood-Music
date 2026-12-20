@@ -3,6 +3,12 @@ import assert from 'node:assert/strict';
 import { parseLyrics, findActiveLyricIndex } from '../src/utils/lrc.ts';
 import { keyboardEventToShortcut, normalizeLegacyShortcut } from '../src/utils/shortcuts.ts';
 import {
+  buildSanitizedNowPlayingPayload,
+  createMyWebSyncClient,
+  isValidSyncEndpoint,
+  postNowPlayingPayload,
+} from '../src/services/myWebSync.ts';
+import {
   compareSemver,
   folderDisplayName,
   formatAudioBadge,
@@ -146,4 +152,141 @@ test('audio quality formatters and semver comparison work accurately', () => {
   assert.ok(compareSemver('0.3.0', '0.2.4') > 0);
   assert.ok(compareSemver('v0.2.4', '0.3.0') < 0);
   assert.equal(compareSemver('v0.3.0', '0.3.0'), 0);
+});
+
+test('myWebSync strictly strips local paths, cover paths, and media tokens from payload', () => {
+  const secretToken = 'deadbeef0123456789abcdef0123456789abcdef0123456789abcdef01234567';
+  const track = {
+    id: 'track-secret-id',
+    name: '金丝流光 · 听雨轩',
+    path: `/home/orion/PrivateMusic/secret-folder/金丝流光.flac`,
+    artist: '林间雅乐',
+    album: '金丝楠集',
+    duration: 245.6,
+    coverPath: `http://127.0.0.1:43210/media?token=${secretToken}&path=%2Fcache%2Fcover.jpg`,
+    hasLyrics: true,
+    format: 'FLAC',
+    sampleRate: 96000,
+    bitDepth: 24,
+    bitrate: 2840,
+    channels: 2,
+    fileSize: 48_000_000,
+    previewAudioUrl: 'blob:http://localhost:1420/secret-blob',
+    previewLyrics: '[00:00.00]Private lyrics',
+  };
+
+  const payload = buildSanitizedNowPlayingPayload(track, true, new Date('2026-01-01T00:00:00.000Z'));
+  const serialized = JSON.stringify(payload);
+
+  assert.equal(payload.isPlaying, true);
+  assert.equal(payload.updatedAt, '2026-01-01T00:00:00.000Z');
+  assert.deepEqual(payload.track, {
+    title: '金丝流光 · 听雨轩',
+    artist: '林间雅乐',
+    album: '金丝楠集',
+    format: 'FLAC',
+    audioBadge: 'Hi-Res',
+    specText: '24bit/96kHz',
+    isHiRes: true,
+    isLossless: true,
+    duration: 246,
+  });
+
+  // Strict privacy checks: NO local path, coverPath, token, fileSize, or preview URLs
+  assert.ok(!serialized.includes('PrivateMusic'));
+  assert.ok(!serialized.includes(secretToken));
+  assert.ok(!serialized.includes('coverPath'));
+  assert.ok(!serialized.includes('fileSize'));
+  assert.ok(!serialized.includes('previewAudioUrl'));
+  assert.ok(!serialized.includes('previewLyrics'));
+  assert.ok(!serialized.includes('track-secret-id'));
+
+  const idlePayload = buildSanitizedNowPlayingPayload(null, true, new Date('2026-01-01T00:00:00.000Z'));
+  assert.equal(idlePayload.isPlaying, false);
+  assert.equal(idlePayload.track, null);
+});
+
+test('myWebSync validates endpoints and respects disabled-by-default and throttling', async () => {
+  assert.equal(isValidSyncEndpoint('https://my-web.example.com/api/now-playing'), true);
+  assert.equal(isValidSyncEndpoint('http://127.0.0.1:3000/api/now-playing'), true);
+  assert.equal(isValidSyncEndpoint('http://localhost:8787/now-playing'), true);
+  assert.equal(isValidSyncEndpoint('http://insecure.example.com/api'), false);
+  assert.equal(isValidSyncEndpoint('file:///etc/passwd'), false);
+  assert.equal(isValidSyncEndpoint('javascript:alert(1)'), false);
+  assert.equal(isValidSyncEndpoint(''), false);
+
+  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    calls.push({ url: String(input), init });
+    return new Response(null, { status: 204 });
+  }) as typeof fetch;
+
+  const sampleTrack = {
+    id: 't1',
+    name: '沉香夜泊',
+    path: '/home/orion/Music/沉香夜泊.wav',
+    artist: '云水禅音',
+    album: '夜泊集',
+    duration: 180,
+    coverPath: '/home/orion/.cache/covers/abc.jpg',
+    hasLyrics: false,
+    format: 'WAV',
+    sampleRate: 48000,
+    bitDepth: 24,
+  };
+
+  // Disabled config sends nothing
+  const disabledResult = await postNowPlayingPayload(
+    { enabled: false, endpoint: 'https://my-web.example.com/api/now-playing', token: 'tok' },
+    buildSanitizedNowPlayingPayload(sampleTrack, true),
+    mockFetch,
+  );
+  assert.equal(disabledResult, false);
+  assert.equal(calls.length, 0);
+
+  // Throttled client sends once and deduplicates identical state
+  const client = createMyWebSyncClient(2000, mockFetch);
+  const enabledCfg = {
+    enabled: true,
+    endpoint: 'https://my-web.example.com/api/now-playing',
+    token: 'my-sync-bearer',
+  };
+  client.push(enabledCfg, sampleTrack, true);
+  client.push(enabledCfg, sampleTrack, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'https://my-web.example.com/api/now-playing');
+  const sentHeaders = calls[0].init?.headers as Record<string, string>;
+  assert.equal(sentHeaders.Authorization, 'Bearer my-sync-bearer');
+  const sentBody = String(calls[0].init?.body ?? '');
+  assert.ok(!sentBody.includes('/home/orion/'));
+  assert.ok(sentBody.includes('沉香夜泊'));
+  client.dispose();
+});
+
+test('parseLyrics handles empty, plain text, negative offset clamping, and translation-first enhanced lines', () => {
+  const empty = parseLyrics('   \n  ');
+  assert.deepEqual(empty, {
+    synced: false,
+    hasEnhancedWords: false,
+    hasTranslations: false,
+    lines: [],
+  });
+
+  const plain = parseLyrics('第一行\n第二行');
+  assert.equal(plain.synced, false);
+  assert.equal(plain.lines.length, 2);
+  assert.equal(plain.lines[0].text, '第一行');
+
+  // Positive offset larger than line timestamp clamps cleanly to 0
+  const clamped = parseLyrics('[offset:5000]\n[00:01.00]Early line');
+  assert.equal(clamped.lines[0].time, 0);
+
+  // Translation listed before enhanced line promotes enhanced line to primary
+  const reversedBilingual = parseLyrics(
+    `[00:05.00]翻译在前\n[00:05.00]<00:05.00>Main <00:05.50>vocal<00:06.20>`,
+  );
+  assert.equal(reversedBilingual.lines.length, 1);
+  assert.equal(reversedBilingual.lines[0].text, 'Main vocal');
+  assert.equal(reversedBilingual.lines[0].translation, '翻译在前');
+  assert.equal(reversedBilingual.lines[0].words?.length, 2);
 });
